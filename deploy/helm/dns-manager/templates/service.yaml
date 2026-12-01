@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "dns-manager.fullname" . }}
+  labels: {{- include "dns-manager.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "dns-manager.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

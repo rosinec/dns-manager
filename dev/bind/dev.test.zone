@@ -1,0 +1,8 @@
+$TTL 3600
+@       IN SOA ns1.dev.test. hostmaster.dev.test. ( 1 3600 600 604800 300 )
+        IN NS  ns1.dev.test.
+ns1     IN A   127.0.0.1
+www     IN A   192.0.2.10
+mail    IN A   192.0.2.25
+@       IN MX  10 mail.dev.test.
+@       IN TXT "v=spf1 mx -all"

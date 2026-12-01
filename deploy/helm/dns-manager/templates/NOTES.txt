@@ -1,0 +1,13 @@
+DNS Manager is being deployed to https://{{ .Values.ingress.host }}
+
+The pod starts once these exist:
+  - Secret "{{ .Values.existingSecret }}" (SECRET_KEY, ENCRYPTION_KEY, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET)
+{{- if .Values.postgres.enabled }}
+  - Secret "{{ include "dns-manager.dbName" . }}-app" (created by CloudNativePG when the database is ready)
+{{- end }}
+{{- if and (not .Values.admin.entitlement) (not .Values.admin.subs) }}
+
+WARNING: admin.entitlement and admin.subs are both empty; nobody can create projects.
+{{- end }}
+
+OIDC redirect URI to register: https://{{ .Values.ingress.host }}/auth/callback

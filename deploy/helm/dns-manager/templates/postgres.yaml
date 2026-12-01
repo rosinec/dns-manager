@@ -1,0 +1,24 @@
+{{- if .Values.postgres.enabled }}
+# No object-store backups: add the barman-cloud plugin for those
+# (https://docs.cerit.io/en/docs/operators/postgres-cnpg/deploy).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "dns-manager.dbName" . }}
+  labels: {{- include "dns-manager.labels" . | nindent 4 }}
+spec:
+  instances: {{ .Values.postgres.instances }}
+  imageName: {{ .Values.postgres.image }}
+  primaryUpdateStrategy: unsupervised
+  managed:
+    services:
+      disabledDefaultServices: ["r", "ro"]
+  bootstrap:
+    initdb:
+      database: {{ .Values.postgres.database }}
+      owner: {{ .Values.postgres.owner }}
+  storage:
+    size: {{ .Values.postgres.storage.size }}
+    storageClass: {{ .Values.postgres.storage.storageClass }}
+  resources: {{- toYaml .Values.postgres.resources | nindent 4 }}
+{{- end }}

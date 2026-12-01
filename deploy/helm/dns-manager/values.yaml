@@ -1,0 +1,75 @@
+# Defaults target CERIT-SC Kubernetes (kuba-cluster). See README.md.
+
+image:
+  repository: cerit.io/xrosinec/dns-manager
+  tag: ""            # defaults to the chart appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# The app is stateless (sessions live in the database), but there are no schema migrations yet.
+replicaCount: 1
+
+ingress:
+  enabled: true
+  host: dns-manager.dyn.cloud.e-infra.cz
+  className: nginx-traefik
+  clusterIssuer: letsencrypt-gateway
+  annotations: {}
+
+oidc:
+  issuer: https://login.e-infra.cz/oidc
+  scopes: openid profile email eduperson_entitlement
+  entitlementClaim: eduperson_entitlement
+
+# Who may create projects and manage all of them. Set at least one, or nobody can create projects.
+admin:
+  entitlement: ""
+  subs: []           # OIDC subjects
+
+sessionHours: 8
+
+# Name of an existing Secret with the keys SECRET_KEY, ENCRYPTION_KEY, OIDC_CLIENT_ID and
+# OIDC_CLIENT_SECRET. It is created by hand so that no secret lives in values or in git.
+existingSecret: dns-manager-secrets
+
+# Addresses whose X-Forwarded-For is trusted (uvicorn FORWARDED_ALLOW_IPS). "*" is safe only
+# while networkPolicy.enabled keeps everything but the ingress controller away from the pod.
+forwardedAllowIps: "*"
+
+# Extra environment variables for the app container.
+extraEnv: []
+
+# PostgreSQL through the platform's CloudNativePG operator.
+postgres:
+  enabled: true
+  instances: 1
+  image: ghcr.io/cloudnative-pg/postgresql:17-standard-trixie
+  database: dnsmanager
+  owner: dnsmanager
+  storage:
+    size: 5Gi
+    storageClass: nfs-csi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
+# Used when postgres.enabled is false: a Secret key holding a postgresql:// connection URL.
+externalDatabase:
+  existingSecret: ""
+  key: uri
+
+networkPolicy:
+  enabled: true
+  # Namespace of the ingress controller, the only source allowed to reach the app.
+  ingressNamespace: kube-system
+  # Namespace of the CloudNativePG operator, which must reach the database pods.
+  operatorNamespace: cloudnativepg
+
+resources:
+  requests: { cpu: 100m, memory: 256Mi, ephemeral-storage: 100Mi }
+  limits: { cpu: 500m, memory: 512Mi, ephemeral-storage: 500Mi }
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
