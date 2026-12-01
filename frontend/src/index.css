@@ -1,3 +1,12 @@
 @import "tailwindcss";
 @import "@e-infra/design-system/setup.css";
 @source "../node_modules/@e-infra/design-system/dist";
+
+/* The design system's Input and Textarea render placeholders in the body text colour
+   (`placeholder:text-text`), which reads as a filled-in value. Mute them. Unlayered on
+   purpose, so it wins over the library's utility class. */
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 0.7;
+}
