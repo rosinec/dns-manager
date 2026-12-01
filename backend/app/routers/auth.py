@@ -5,7 +5,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
+from sqlalchemy import select
+
 from ..auth import DB, CurrentUser, User, end_session, oauth, start_session, user_from_claims
+from ..models import SharedZone
 from ..config import get_settings
 from ..schemas import UserOut
 
@@ -20,8 +23,11 @@ def public_config():
 
 
 @router.get("/api/me", response_model=UserOut)
-def me(user: CurrentUser):
-    return UserOut(sub=user.sub, name=user.name, email=user.email, is_admin=user.is_admin)
+def me(user: CurrentUser, db: DB):
+    can_create = user.is_admin or any(user.can_use(z) for z in db.scalars(select(SharedZone)))
+    return UserOut(
+        sub=user.sub, name=user.name, email=user.email, is_admin=user.is_admin, can_create_projects=can_create
+    )
 
 
 @router.get("/auth/login")

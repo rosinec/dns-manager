@@ -22,11 +22,6 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
   Small,
   Table,
   TableBody,
@@ -36,15 +31,15 @@ import {
   TableRow,
   Textarea,
 } from "@e-infra/design-system";
-import { Plus } from "lucide-react";
+import { Lock, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { api, errorMessage, type Project, type Zone } from "../api";
+import { api, ApiError, errorMessage, type Project, type Zone, type ZoneRemoved } from "../api";
 import { useSession } from "../App";
+import { NsupdateFields, nsupdateBody, nsupdateForm } from "./NsupdateFields";
 import { ErrorAlert, Field } from "./shared";
-
-const ALGORITHMS = ["hmac-sha256", "hmac-sha512", "hmac-sha384", "hmac-sha224", "hmac-sha1", "hmac-md5"];
+import { SubzoneField } from "./SubzoneField";
 
 function ProjectCard({ project, onChanged }: { project: Project; onChanged: () => Promise<void> }) {
   const { user } = useSession();
@@ -123,30 +118,17 @@ function ZoneDialog({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
-  const [name, setName] = useState(zone?.name ?? "");
-  const [defaultTtl, setDefaultTtl] = useState(String(zone?.default_ttl ?? 3600));
-  const [server, setServer] = useState(zone?.config?.server ?? "");
-  const [port, setPort] = useState(String(zone?.config?.port ?? 53));
-  const [keyName, setKeyName] = useState(zone?.config?.key_name ?? "");
-  const [algorithm, setAlgorithm] = useState(zone?.config?.key_algorithm ?? "hmac-sha256");
-  const [secret, setSecret] = useState("");
+  const [form, setForm] = useState(() => nsupdateForm(zone));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    const body = {
-      name,
-      backend: "nsupdate",
-      default_ttl: Number(defaultTtl),
-      config: { server, port: Number(port), key_name: keyName, key_algorithm: algorithm },
-      secrets: { key_secret: secret },
-    };
     try {
       const saved = zone
-        ? await api<Zone>("PUT", `/api/zones/${zone.id}`, body)
-        : await api<Zone>("POST", `/api/projects/${project.id}/zones`, body);
+        ? await api<Zone>("PUT", `/api/zones/${zone.id}`, nsupdateBody(form))
+        : await api<Zone>("POST", `/api/projects/${project.id}/zones`, nsupdateBody(form));
       await onDone();
       onClose();
       const check = await api<{ ok: boolean; detail: string }>("POST", `/api/zones/${saved.id}/check`);
@@ -163,56 +145,13 @@ function ZoneDialog({
       <DialogContent>
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
-            <DialogTitle>{zone ? `Edit ${zone.name}` : "Add zone"}</DialogTitle>
+            <DialogTitle>{zone ? `Edit ${zone.name}` : "Add custom zone"}</DialogTitle>
             <DialogDescription>
               Records are changed with DNS dynamic updates (nsupdate, RFC 2136) signed by a TSIG key. The key should also be allowed to transfer the
               zone so that existing records can be listed.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid grid-cols-3 gap-4">
-            <div className="col-span-2">
-              <Field label="Zone" htmlFor="zn-name">
-                <Input id="zn-name" className="font-mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="example.org" disabled={!!zone} required />
-              </Field>
-            </div>
-            <Field label="Default TTL" htmlFor="zn-ttl">
-              <Input id="zn-ttl" type="number" min={1} max={604800} value={defaultTtl} onChange={(e) => setDefaultTtl(e.target.value)} required />
-            </Field>
-            <div className="col-span-2">
-              <Field label="Primary name server" htmlFor="zn-server">
-                <Input id="zn-server" className="font-mono" value={server} onChange={(e) => setServer(e.target.value)} placeholder="ns1.example.org" required />
-              </Field>
-            </div>
-            <Field label="Port" htmlFor="zn-port">
-              <Input id="zn-port" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} required />
-            </Field>
-            <div className="col-span-2">
-              <Field label="TSIG key name" htmlFor="zn-key">
-                <Input id="zn-key" className="font-mono" value={keyName} onChange={(e) => setKeyName(e.target.value)} required />
-              </Field>
-            </div>
-            <Field label="Algorithm" htmlFor="zn-alg">
-              <Select value={algorithm} onValueChange={setAlgorithm}>
-                <SelectTrigger id="zn-alg" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ALGORITHMS.map((a) => (
-                    <SelectItem key={a} value={a}>
-                      {a}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          </div>
-          <Field
-            label="TSIG key secret"
-            htmlFor="zn-secret"
-            hint={zone ? "Leave empty to keep the stored secret. It is encrypted and never shown." : "Base64. Stored encrypted and never shown again."}
-          >
-            <Input id="zn-secret" type="password" autoComplete="off" className="font-mono" value={secret} onChange={(e) => setSecret(e.target.value)} required={!zone} />
-          </Field>
+          <NsupdateFields form={form} onChange={setForm} existing={!!zone} />
           {error && <ErrorAlert title="The zone was not saved">{error}</ErrorAlert>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
@@ -228,10 +167,122 @@ function ZoneDialog({
   );
 }
 
+function SubzoneDialog({ project, onClose, onDone }: { project: Project; onClose: () => void; onDone: () => Promise<void> }) {
+  const { sharedZones } = useSession();
+  const [zoneId, setZoneId] = useState(sharedZones[0]?.id ?? 0);
+  const [name, setName] = useState("");
+  const [available, setAvailable] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const zone = await api<Zone>("POST", `/api/projects/${project.id}/subzones`, { shared_zone_id: zoneId, name });
+      toast.success(`${zone.name} added`);
+      await onDone();
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <form onSubmit={submit} className="flex flex-col gap-4">
+          <DialogHeader>
+            <DialogTitle>Add sub-zone</DialogTitle>
+            <DialogDescription>Another name in a shared zone for this project. No credentials needed.</DialogDescription>
+          </DialogHeader>
+          <SubzoneField zones={sharedZones} zoneId={zoneId} name={name} onZone={setZoneId} onName={setName} onAvailable={setAvailable} />
+          {error && <ErrorAlert title="The sub-zone was not added">{error}</ErrorAlert>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy || !available}>
+              Add sub-zone
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function purgeSummary(result: ZoneRemoved): string {
+  const names = `${result.purged_names} name${result.purged_names === 1 ? "" : "s"} deleted from the name server`;
+  return result.purge_complete ? names : `${names}. The server could not be asked for the full list, so records made outside this service may remain.`;
+}
+
+/** Remove a custom zone (records stay) or release a sub-zone (records are deleted from the name server). */
+function RemoveZoneDialog({ zone, onClose, onDone }: { zone: Zone; onClose: () => void; onDone: () => Promise<void> }) {
+  const shared = zone.shared_zone !== null;
+  // Set when deleting the records failed: the user may then release the name anyway.
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const remove = async (force: boolean) => {
+    setBusy(true);
+    try {
+      const result = await api<ZoneRemoved>("DELETE", `/api/zones/${zone.id}${force ? "?force=true" : ""}`);
+      if (!shared) toast.success(`Zone ${zone.name} removed`);
+      else if (force) toast.warning(`${zone.name} released`, { description: "Its records were left on the name server." });
+      else toast.success(`${zone.name} released`, { description: purgeSummary(result) });
+      await onDone();
+      onClose();
+    } catch (err) {
+      if (shared && err instanceof ApiError && err.status === 502) setFailure(err.message);
+      else toast.error(errorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{shared ? `Release ${zone.name}?` : `Remove ${zone.name} from this project?`}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {shared
+              ? `All DNS records of ${zone.name} and of every name under it are deleted from the name server, and the name becomes available to others. Request history and DynDNS tokens are deleted too. This cannot be undone.`
+              : "The stored credentials, request history and DynDNS tokens of this zone are deleted. Records on the name server are not touched."}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {failure && <ErrorAlert title="Nothing was released">{failure}</ErrorAlert>}
+        <AlertDialogFooter>
+          <AlertDialogCancel>Keep zone</AlertDialogCancel>
+          {failure && (
+            <Button variant="outline" disabled={busy} onClick={() => void remove(true)}>
+              Release without deleting records
+            </Button>
+          )}
+          <AlertDialogAction
+            variant="error"
+            disabled={busy}
+            onClick={(e) => {
+              e.preventDefault();
+              void remove(false);
+            }}
+          >
+            {shared ? (failure ? "Try again" : "Delete records and release") : "Remove zone"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 function ZonesCard({ project, onChanged }: { project: Project; onChanged: () => Promise<void> }) {
+  const { user, sharedZones } = useSession();
   const [dialog, setDialog] = useState<{ zone: Zone | null } | null>(null);
+  const [addingSubzone, setAddingSubzone] = useState(false);
   const [removing, setRemoving] = useState<Zone | null>(null);
   const [testing, setTesting] = useState(0);
+  const canAddCustom = user.is_admin || project.custom_zones;
 
   const test = async (zone: Zone) => {
     setTesting(zone.id);
@@ -245,25 +296,21 @@ function ZonesCard({ project, onChanged }: { project: Project; onChanged: () => 
     setTesting(0);
   };
 
-  const remove = async (zone: Zone) => {
-    try {
-      await api("DELETE", `/api/zones/${zone.id}`);
-      toast.success(`Zone ${zone.name} removed`);
-      await onChanged();
-    } catch (err) {
-      toast.error(errorMessage(err));
-    }
-    setRemoving(null);
-  };
-
   return (
     <Card>
       <CardHeader>
         <CardTitle>Zones</CardTitle>
-        <CardAction>
-          <Button size="sm" onClick={() => setDialog({ zone: null })}>
-            <Plus className="h-4 w-4" /> Add zone
-          </Button>
+        <CardAction className="flex gap-2">
+          {sharedZones.length > 0 && (
+            <Button size="sm" onClick={() => setAddingSubzone(true)}>
+              <Plus className="h-4 w-4" /> Add sub-zone
+            </Button>
+          )}
+          {canAddCustom && (
+            <Button size="sm" variant={sharedZones.length > 0 ? "outline" : "default"} onClick={() => setDialog({ zone: null })}>
+              <Plus className="h-4 w-4" /> Add custom zone
+            </Button>
+          )}
         </CardAction>
         <CardDescription>Zones this project manages and how the service reaches their name server. Visible to managers only.</CardDescription>
       </CardHeader>
@@ -288,25 +335,39 @@ function ZonesCard({ project, onChanged }: { project: Project; onChanged: () => 
             )}
             {project.zones.map((z) => (
               <TableRow key={z.id}>
-                <TableCell className="font-mono text-sm">{z.name}</TableCell>
-                <TableCell className="font-mono text-sm">
-                  {z.config?.server}:{z.config?.port}
-                </TableCell>
                 <TableCell>
-                  <span className="font-mono text-sm">{z.config?.key_name}</span>
-                  <Small>{z.config?.key_algorithm}</Small>
+                  <span className="font-mono text-sm">{z.name}</span>
+                  {z.shared_zone && <Small>Sub-zone of shared zone {z.shared_zone}</Small>}
                 </TableCell>
+                {z.shared_zone ? (
+                  <TableCell colSpan={2} className="text-text-muted">
+                    <Lock className="mr-2 inline h-4 w-4" />
+                    Credentials managed by administrators
+                  </TableCell>
+                ) : (
+                  <>
+                    <TableCell className="font-mono text-sm">
+                      {z.config?.server}:{z.config?.port}
+                    </TableCell>
+                    <TableCell>
+                      <span className="font-mono text-sm">{z.config?.key_name}</span>
+                      <Small>{z.config?.key_algorithm}</Small>
+                    </TableCell>
+                  </>
+                )}
                 <TableCell>{z.default_ttl}</TableCell>
                 <TableCell>
                   <div className="flex justify-end gap-2">
                     <Button size="sm" variant="outline" disabled={testing === z.id} onClick={() => void test(z)}>
                       Test
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => setDialog({ zone: z })}>
-                      Edit
-                    </Button>
+                    {!z.shared_zone && (
+                      <Button size="sm" variant="outline" onClick={() => setDialog({ zone: z })}>
+                        Edit
+                      </Button>
+                    )}
                     <Button size="sm" variant="outline" onClick={() => setRemoving(z)}>
-                      Remove
+                      {z.shared_zone ? "Release" : "Remove"}
                     </Button>
                   </div>
                 </TableCell>
@@ -317,24 +378,8 @@ function ZonesCard({ project, onChanged }: { project: Project; onChanged: () => 
       </CardContent>
 
       {dialog && <ZoneDialog project={project} zone={dialog.zone} onDone={onChanged} onClose={() => setDialog(null)} />}
-      {removing && (
-        <AlertDialog open onOpenChange={(open) => !open && setRemoving(null)}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Remove {removing.name} from this project?</AlertDialogTitle>
-              <AlertDialogDescription>
-                The stored credentials, request history and DynDNS tokens of this zone are deleted. Records on the name server are not touched.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Keep zone</AlertDialogCancel>
-              <AlertDialogAction variant="error" onClick={() => void remove(removing)}>
-                Remove zone
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      )}
+      {addingSubzone && <SubzoneDialog project={project} onDone={onChanged} onClose={() => setAddingSubzone(false)} />}
+      {removing && <RemoveZoneDialog zone={removing} onDone={onChanged} onClose={() => setRemoving(null)} />}
     </Card>
   );
 }
@@ -343,16 +388,21 @@ function DangerCard({ project }: { project: Project }) {
   const { reloadProjects } = useSession();
   const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
+  const [failure, setFailure] = useState("");
+  const subzones = project.zones.filter((z) => z.shared_zone);
 
-  const remove = async () => {
+  const remove = async (force: boolean) => {
     try {
-      await api("DELETE", `/api/projects/${project.id}`);
+      await api<ZoneRemoved>("DELETE", `/api/projects/${project.id}${force ? "?force=true" : ""}`);
       toast.success(`Project ${project.name} deleted`);
       await reloadProjects();
       navigate("/");
     } catch (err) {
-      toast.error(errorMessage(err));
-      setConfirming(false);
+      if (err instanceof ApiError && err.status === 502) setFailure(err.message);
+      else {
+        toast.error(errorMessage(err));
+        setConfirming(false);
+      }
     }
   };
 
@@ -365,18 +415,36 @@ function DangerCard({ project }: { project: Project }) {
             Delete project
           </Button>
         </CardAction>
-        <CardDescription>Removes the project with its zones, credentials, history and tokens. DNS records stay on the name servers.</CardDescription>
+        <CardDescription>
+          Removes the project with its zones, history and tokens. Sub-zones of shared zones are released and their DNS records deleted; records of
+          custom zones stay on their name servers.
+        </CardDescription>
       </CardHeader>
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {project.name}?</AlertDialogTitle>
-            <AlertDialogDescription>This cannot be undone.</AlertDialogDescription>
+            <AlertDialogDescription>
+              {subzones.length > 0 && `All DNS records of ${subzones.map((z) => z.name).join(", ")} are deleted from the name server. `}
+              This cannot be undone.
+            </AlertDialogDescription>
           </AlertDialogHeader>
+          {failure && <ErrorAlert title="Nothing was deleted">{failure}</ErrorAlert>}
           <AlertDialogFooter>
             <AlertDialogCancel>Keep project</AlertDialogCancel>
-            <AlertDialogAction variant="error" onClick={() => void remove()}>
-              Delete project
+            {failure && (
+              <Button variant="outline" onClick={() => void remove(true)}>
+                Delete without removing records
+              </Button>
+            )}
+            <AlertDialogAction
+              variant="error"
+              onClick={(e) => {
+                e.preventDefault();
+                void remove(false);
+              }}
+            >
+              {failure ? "Try again" : "Delete project"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -387,11 +455,13 @@ function DangerCard({ project }: { project: Project }) {
 
 export function SettingsTab({ project, onChanged }: { project: Project; onChanged: () => Promise<void> }) {
   const { user } = useSession();
+  // Projects with custom zones are deleted by administrators; a sub-zone-only project by its managers.
+  const canDelete = user.is_admin || (!project.custom_zones && project.zones.every((z) => z.shared_zone));
   return (
     <div className="flex flex-col gap-4 md:gap-6">
       <ZonesCard project={project} onChanged={onChanged} />
       <ProjectCard project={project} onChanged={onChanged} />
-      {user.is_admin && <DangerCard project={project} />}
+      {canDelete && <DangerCard project={project} />}
     </div>
   );
 }

@@ -9,6 +9,8 @@ class UserOut(BaseModel):
     name: str
     email: str
     is_admin: bool
+    # Administrators, and anyone allowed in at least one shared zone.
+    can_create_projects: bool
 
 
 class ZoneIn(BaseModel):
@@ -26,14 +28,68 @@ class ZoneOut(BaseModel):
     name: str
     backend: str
     default_ttl: int
-    # Backend configuration is only present for managers; secrets are never returned.
+    # Backend configuration is only present for managers of zones with their own credentials;
+    # secrets are never returned.
     config: dict | None = None
+    # Name of the shared zone this is a sub-zone of, if any.
+    shared_zone: str | None = None
+
+
+class SharedZoneIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    backend: str = "nsupdate"
+    default_ttl: int = Field(default=3600, ge=1, le=604800)
+    config: dict = {}
+    secrets: dict = {}
+    allowed_entitlements: list[str] = []
+    open_to_all: bool = False
+    reserved: list[str] = []
+
+
+class SharedZoneOut(BaseModel):
+    """What users who may use a shared zone see."""
+
+    id: int
+    name: str
+    default_ttl: int
+
+
+class SharedZoneAdminOut(SharedZoneOut):
+    backend: str
+    config: dict
+    allowed_entitlements: list[str]
+    open_to_all: bool
+    reserved: list[str]
+    subzones: int
+
+
+class SubzoneIn(BaseModel):
+    shared_zone_id: int
+    name: str = Field(min_length=1, max_length=63)
+
+
+class Availability(BaseModel):
+    available: bool
+    fqdn: str = ""
+    reason: str = ""
+
+
+class ZoneRemoved(BaseModel):
+    # Sub-zones of shared zones only: how many names were deleted from the name server, and
+    # whether the server could be asked for the full list (otherwise only tracked records).
+    purged_names: int = 0
+    purge_complete: bool = True
 
 
 class ProjectIn(BaseModel):
-    slug: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
     name: str = Field(min_length=1, max_length=200)
+    # Derived from the name when omitted.
+    slug: str | None = Field(default=None, pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
     description: str = ""
+    # Start with a sub-zone of a shared zone. Without it the project is created empty for a
+    # custom zone, which only administrators may do.
+    subzone: SubzoneIn | None = None
+    # Administrators only.
     manager_entitlement: str = Field(default="", max_length=500)
     member_entitlement: str = Field(default="", max_length=500)
 
@@ -53,6 +109,8 @@ class ProjectOut(BaseModel):
     role: Literal["manager", "member"]
     manager_entitlement: str | None = None
     member_entitlement: str | None = None
+    # Whether managers may add zones with their own credentials.
+    custom_zones: bool
     zones: list[ZoneOut]
     pending_changes: int
 

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .db import get_db
-from .models import Project, UserSession, Zone, now
+from .models import Project, SharedZone, UserSession, Zone, now
 
 CSRF_HEADER = "x-requested-with"
 
@@ -40,13 +40,18 @@ class User:
         return bool(s.admin_entitlement and s.admin_entitlement in self.entitlements) or self.sub in s.admin_sub_set
 
     def role_in(self, project: Project) -> str | None:
-        if self.is_admin:
+        if self.is_admin or self.sub in (project.manager_subs or []):
             return "manager"
         if project.manager_entitlement and project.manager_entitlement in self.entitlements:
             return "manager"
         if project.member_entitlement and project.member_entitlement in self.entitlements:
             return "member"
         return None
+
+
+    def can_use(self, shared: SharedZone) -> bool:
+        """May this user create a sub-zone in the shared zone?"""
+        return self.is_admin or shared.open_to_all or bool(set(shared.allowed_entitlements or []) & set(self.entitlements))
 
 
 def user_from_claims(claims: dict) -> User:

@@ -30,7 +30,7 @@ def _record_out(zone: Zone, r: RRSet | TrackedRecord) -> RecordOut:
         type=r.rtype,
         ttl=r.ttl,
         values=r.values,
-        protected=r.name == "@" and r.rtype == "NS",
+        protected=r.name == "@" and r.rtype == "NS" and zone.shared_zone_id is None,
     )
 
 
@@ -54,7 +54,14 @@ def submit_change(zone_id: int, body: ChangeIn, user: CurrentUser, db: DB):
     zone, role = get_zone(db, user, zone_id)
     try:
         name, rtype, ttl, values = validate(
-            zone.name, body.action, body.name, body.type, body.ttl, body.values, zone.default_ttl
+            zone.name,
+            body.action,
+            body.name,
+            body.type,
+            body.ttl,
+            body.values,
+            zone.default_ttl,
+            subzone=zone.shared_zone_id is not None,
         )
     except RecordError as e:
         raise HTTPException(422, str(e)) from e

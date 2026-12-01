@@ -47,6 +47,14 @@ class DNSBackend(ABC):
     def apply(self, action: str, rrset: RRSet) -> None:
         """action: create (must not exist) | update (must exist) | upsert | delete (must exist)."""
 
+    def list_names(self) -> list[str]:
+        """Every owner name in the zone (relative), including names holding only unsupported types."""
+        return sorted({r.name for r in self.list_records()})
+
+    @abstractmethod
+    def delete_names(self, names: list[str]) -> None:
+        """Remove every record at each of the given names."""
+
     @abstractmethod
     def check(self) -> None:
         """Verify the configuration works (credentials accepted). Raises BackendError."""

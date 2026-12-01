@@ -103,7 +103,7 @@ class NSUpdateBackend(DNSBackend):
 
     # -- DNSBackend ------------------------------------------------------------------------
 
-    def list_records(self) -> list[RRSet]:
+    def _transfer(self) -> dns.zone.Zone:
         zone = dns.zone.Zone(records.origin(self.zone), relativize=False)
         try:
             query, _ = dns.xfr.make_query(zone, serial=None, **self._tsig())
@@ -119,14 +119,27 @@ class NSUpdateBackend(DNSBackend):
             raise ListingUnavailable(str(e)) from e
         except (dns.exception.DNSException, OSError) as e:
             raise ListingUnavailable(f"Zone transfer failed: {e or type(e).__name__}") from e
+        return zone
 
+    def list_records(self) -> list[RRSet]:
         out = []
-        for name, rdataset in zone.iterate_rdatasets():
+        for name, rdataset in self._transfer().iterate_rdatasets():
             rtype = dns.rdatatype.to_text(rdataset.rdtype)
             if rtype not in records.SUPPORTED_TYPES:
                 continue
             out.append(RRSet(records.relative(self.zone, name), rtype, rdataset.ttl, records.from_rdataset(rdataset)))
         return out
+
+    def list_names(self) -> list[str]:
+        return sorted(records.relative(self.zone, name) for name in self._transfer().nodes)
+
+    def delete_names(self, names: list[str]) -> None:
+        # Chunked so that a large sub-zone does not exceed the message size limit.
+        for start in range(0, len(names), 100):
+            update = dns.update.UpdateMessage(records.origin(self.zone), **self._tsig())
+            for name in names[start : start + 100]:
+                update.delete(records.absolute(self.zone, name))
+            self._update(update)
 
     def get_rrset(self, name: str, rtype: str) -> RRSet | None:
         fqdn = records.absolute(self.zone, name)

@@ -7,6 +7,7 @@ export interface User {
   name: string;
   email: string;
   is_admin: boolean;
+  can_create_projects: boolean;
 }
 
 export interface AppConfig {
@@ -28,8 +29,36 @@ export interface Zone {
   name: string;
   backend: string;
   default_ttl: number;
-  /** Only present for managers. */
+  /** Only present for managers of zones with their own credentials. */
   config: NSUpdateConfig | null;
+  /** Name of the shared zone this is a sub-zone of. */
+  shared_zone: string | null;
+}
+
+export interface SharedZone {
+  id: number;
+  name: string;
+  default_ttl: number;
+}
+
+export interface SharedZoneAdmin extends SharedZone {
+  backend: string;
+  config: NSUpdateConfig;
+  allowed_entitlements: string[];
+  open_to_all: boolean;
+  reserved: string[];
+  subzones: number;
+}
+
+export interface Availability {
+  available: boolean;
+  fqdn: string;
+  reason: string;
+}
+
+export interface ZoneRemoved {
+  purged_names: number;
+  purge_complete: boolean;
 }
 
 export interface Project {
@@ -40,6 +69,7 @@ export interface Project {
   role: Role;
   manager_entitlement: string | null;
   member_entitlement: string | null;
+  custom_zones: boolean;
   zones: Zone[];
   pending_changes: number;
 }

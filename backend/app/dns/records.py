@@ -92,15 +92,41 @@ def from_rdataset(rdataset: dns.rdataset.Rdataset) -> list[str]:
     return sorted(out)
 
 
-def validate(zone: str, action: str, name: str, rtype: str, ttl: int | None, values: list[str], default_ttl: int):
-    """Validate a change and return it normalised as (name, rtype, ttl, values)."""
+_SUBZONE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+
+
+def normalize_subzone(label: str) -> str:
+    """A sub-zone of a shared zone is a single label."""
+    label = label.strip().lower()
+    if not _SUBZONE.match(label):
+        raise RecordError("A sub-zone name is 1-63 lower-case letters, digits or hyphens, not starting or ending with a hyphen")
+    return label
+
+
+def validate(
+    zone: str,
+    action: str,
+    name: str,
+    rtype: str,
+    ttl: int | None,
+    values: list[str],
+    default_ttl: int,
+    subzone: bool = False,
+):
+    """Validate a change and return it normalised as (name, rtype, ttl, values).
+
+    ``subzone``: the zone is a name inside a shared zone rather than a real zone, so its top
+    is an ordinary name (CNAME allowed) and NS records, which would delegate it away, are not.
+    """
     if action not in ("create", "update", "delete"):
         raise RecordError("Action must be create, update or delete")
     rtype = rtype.strip().upper()
     if rtype not in SUPPORTED_TYPES:
         raise RecordError(f"Record type {rtype} is not supported")
     name = normalize_name(zone, name)
-    if name == "@" and rtype in ("NS", "CNAME"):
+    if subzone and rtype == "NS":
+        raise RecordError("NS records cannot be managed in a sub-zone of a shared zone")
+    if not subzone and name == "@" and rtype in ("NS", "CNAME"):
         raise RecordError(f"{rtype} records at the zone apex cannot be managed here")
     if action == "delete":
         return name, rtype, None, []

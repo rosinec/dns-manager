@@ -9,7 +9,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .config import get_settings
 from .db import init_db
-from .routers import auth, dyndns, projects, records
+from .routers import auth, dyndns, projects, records, shared_zones
 
 log = logging.getLogger("dns-manager")
 
@@ -36,7 +36,7 @@ def create_app() -> FastAPI:
         same_site="lax",
         https_only=s.cookie_secure,
     )
-    for module in (auth, projects, records, dyndns):
+    for module in (auth, projects, shared_zones, records, dyndns):
         app.include_router(module.router)
 
     @app.get("/healthz", include_in_schema=False)

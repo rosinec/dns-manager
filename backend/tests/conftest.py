@@ -31,6 +31,7 @@ class FakeBackend(DNSBackend):
     kind = "fake"
     store: dict[tuple[str, str, str], RRSet] = {}
     listing = True
+    fail_delete = False
 
     class Config(BaseModel):
         server: str = "ns.test"
@@ -57,6 +58,12 @@ class FakeBackend(DNSBackend):
         else:
             self.store[key] = rrset
 
+    def delete_names(self, names):
+        if FakeBackend.fail_delete:
+            raise BackendError("server unreachable")
+        for key in [k for k in self.store if k[0] == self.zone and k[1] in names]:
+            del self.store[key]
+
     def check(self):
         pass
 
@@ -77,6 +84,7 @@ def fresh():
     Base.metadata.create_all(engine)
     FakeBackend.store = {}
     FakeBackend.listing = True
+    FakeBackend.fail_delete = False
 
 
 @pytest.fixture

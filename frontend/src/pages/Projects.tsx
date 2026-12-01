@@ -15,9 +15,12 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Label,
   Lead,
+  Muted,
+  RadioGroup,
+  RadioGroupItem,
   Small,
-  Textarea,
 } from "@e-infra/design-system";
 import { Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
@@ -26,64 +29,103 @@ import { toast } from "sonner";
 import { api, errorMessage, type Project } from "../api";
 import { useSession } from "../App";
 import { ErrorAlert, Field, LoadingRows, RoleBadge } from "../components/shared";
+import { SubzoneField, toLabel } from "../components/SubzoneField";
 
-function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const { reloadProjects } = useSession();
+function NewProjectDialog({ onClose }: { onClose: () => void }) {
+  const { user, sharedZones, reloadProjects } = useSession();
   const navigate = useNavigate();
-  const [form, setForm] = useState({ slug: "", name: "", description: "", manager_entitlement: "", member_entitlement: "" });
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<"shared" | "custom">(sharedZones.length > 0 ? "shared" : "custom");
+  const [zoneId, setZoneId] = useState(sharedZones[0]?.id ?? 0);
+  const [subzone, setSubzone] = useState("");
+  // The sub-zone follows the display name until the user edits it.
+  const [edited, setEdited] = useState(false);
+  const [available, setAvailable] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     try {
-      const project = await api<Project>("POST", "/api/projects", form);
+      const body = kind === "shared" ? { name, subzone: { shared_zone_id: zoneId, name: subzone } } : { name };
+      const project = await api<Project>("POST", "/api/projects", body);
       await reloadProjects();
       toast.success(`Project ${project.name} created`);
-      onOpenChange(false);
-      navigate(`/projects/${project.id}?tab=settings`);
+      onClose();
+      navigate(kind === "shared" ? `/projects/${project.id}` : `/projects/${project.id}?tab=settings`);
     } catch (err) {
       setError(errorMessage(err));
-    } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>New project</DialogTitle>
-            <DialogDescription>A project groups DNS zones and the team that manages them.</DialogDescription>
+            <DialogDescription>You become the manager of the project and its DNS records.</DialogDescription>
           </DialogHeader>
-          <Field label="Name" htmlFor="np-name">
-            <Input id="np-name" value={form.name} onChange={set("name")} required />
+
+          <Field label="Display name" htmlFor="np-name">
+            <Input
+              id="np-name"
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (!edited) setSubzone(toLabel(e.target.value));
+              }}
+              placeholder="Image Analysis Portal"
+              required
+              autoFocus
+            />
           </Field>
-          <Field label="Identifier" htmlFor="np-slug" hint="Lower-case letters, digits and hyphens. Cannot be changed later.">
-            <Input id="np-slug" value={form.slug} onChange={set("slug")} pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" required />
-          </Field>
-          <Field label="Description" htmlFor="np-desc">
-            <Textarea id="np-desc" rows={2} value={form.description} onChange={set("description")} />
-          </Field>
-          <Field
-            label="Manager entitlement"
-            htmlFor="np-mgr"
-            hint="eduPersonEntitlement of the group whose members manage zones and approve requests."
-          >
-            <Input id="np-mgr" value={form.manager_entitlement} onChange={set("manager_entitlement")} placeholder="urn:geant:…:group:project:managers#…" />
-          </Field>
-          <Field label="Member entitlement" htmlFor="np-mem" hint="Members of this group can view records and request changes.">
-            <Input id="np-mem" value={form.member_entitlement} onChange={set("member_entitlement")} placeholder="urn:geant:…:group:project#…" />
-          </Field>
-          {error && <ErrorAlert>{error}</ErrorAlert>}
+
+          {user.is_admin && sharedZones.length > 0 && (
+            <Field label="Zone">
+              <RadioGroup value={kind} onValueChange={(v) => setKind(v as "shared" | "custom")} className="gap-2">
+                <Label htmlFor="np-shared" className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 font-normal">
+                  <RadioGroupItem id="np-shared" value="shared" className="mt-1" />
+                  <span>
+                    Sub-zone of a shared zone
+                    <Muted>Ready immediately, no credentials needed.</Muted>
+                  </span>
+                </Label>
+                <Label htmlFor="np-custom" className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 font-normal">
+                  <RadioGroupItem id="np-custom" value="custom" className="mt-1" />
+                  <span>
+                    Custom zone
+                    <Muted>Your own zone with its own nsupdate key. Administrators only.</Muted>
+                  </span>
+                </Label>
+              </RadioGroup>
+            </Field>
+          )}
+
+          {kind === "shared" ? (
+            <SubzoneField
+              zones={sharedZones}
+              zoneId={zoneId}
+              name={subzone}
+              onZone={setZoneId}
+              onName={(v) => {
+                setEdited(true);
+                setSubzone(v);
+              }}
+              onAvailable={setAvailable}
+            />
+          ) : (
+            <Small>You add the zone, its name server and TSIG key on the project's Settings tab right after creating it.</Small>
+          )}
+
+          {error && <ErrorAlert title="The project was not created">{error}</ErrorAlert>}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || (kind === "shared" && !available)}>
               Create project
             </Button>
           </DialogFooter>
@@ -104,7 +146,7 @@ export function Projects() {
           <ContentHeading className="mb-2">Projects</ContentHeading>
           <Lead>DNS zones you can manage or request changes in.</Lead>
         </div>
-        {user.is_admin && (
+        {user.can_create_projects && (
           <Button onClick={() => setCreating(true)}>
             <Plus className="h-4 w-4" /> New project
           </Button>
@@ -117,8 +159,8 @@ export function Projects() {
           <CardHeader>
             <CardTitle>No projects yet</CardTitle>
             <CardDescription>
-              {user.is_admin
-                ? "Create the first project to start managing a zone."
+              {user.can_create_projects
+                ? "Create a project to get a DNS name of your own."
                 : "You are not a member of any project. Access is granted through group membership — ask your project manager or an administrator."}
             </CardDescription>
           </CardHeader>
@@ -137,7 +179,7 @@ export function Projects() {
               <CardAction>
                 <RoleBadge role={p.role} />
               </CardAction>
-              <CardDescription>{p.description || p.slug}</CardDescription>
+              {p.description && <CardDescription>{p.description}</CardDescription>}
             </CardHeader>
             <CardContent className="flex flex-col gap-2">
               {p.zones.length === 0 ? (
@@ -161,7 +203,7 @@ export function Projects() {
         ))}
       </div>
 
-      {creating && <NewProjectDialog open onOpenChange={setCreating} />}
+      {creating && <NewProjectDialog onClose={() => setCreating(false)} />}
     </>
   );
 }

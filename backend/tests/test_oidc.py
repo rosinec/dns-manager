@@ -111,7 +111,7 @@ def test_login_roundtrip(idp, admin):
     assert done.status_code in (302, 307) and done.headers["location"] == "/"
 
     me = browser.get("/api/me").json()
-    assert me == {"sub": "user-1", "name": "Uma User", "email": "uma@example.org", "is_admin": False}
+    assert me == {"sub": "user-1", "name": "Uma User", "email": "uma@example.org", "is_admin": False, "can_create_projects": False}
     assert browser.get(f"/api/projects/{project['id']}").json()["role"] == "manager"
 
     assert browser.post("/auth/logout").status_code == 204

@@ -6,25 +6,38 @@ Project-based management of DNS records over DNS dynamic updates (RFC 2136, the 
 
 ## Concepts
 
-- **Project** – a set of zones plus a team. The team is two `eduPersonEntitlement` values taken from
-  the OIDC login: one grants the **manager** role, one the **member** role.
-- **Zone** – a DNS zone with its backend configuration. Today the only backend is `nsupdate`
-  (name server, port, TSIG key name/algorithm/secret). The TSIG secret is encrypted at rest and never
-  returned by the API; the rest of the configuration is visible to managers only.
+- **Project** – a set of zones plus a team. Whoever creates a project is its manager. A team can be
+  attached as two `eduPersonEntitlement` values taken from the OIDC login: one grants the
+  **manager** role, one the **member** role (set by administrators for now).
+- **Shared zone** – a zone preconfigured by administrators (for example `eicapp.cz`), together with
+  the entitlements whose holders may use it and a list of reserved names. Anyone allowed to use it
+  can create a project with a **sub-zone** such as `my-app.eicapp.cz`. The project manages that
+  name and everything under it through the shared zone's credentials, which it never sees. A
+  sub-zone is a name scope, not a delegated zone: NS records cannot be created in it. Releasing a
+  sub-zone (or deleting its project) deletes its records from the name server so the next owner
+  starts clean.
+- **Custom zone** – a DNS zone attached to a project with its own backend configuration. Today the
+  only backend is `nsupdate` (name server, port, TSIG key name/algorithm/secret). The TSIG secret is
+  encrypted at rest and never returned by the API; the rest of the configuration is visible to the
+  project's managers. Only administrators create projects for custom zones.
 - **Change** – create / update / delete of one record set (name + type → TTL and values).
   A manager's change is sent to the name server immediately. A member's change is a *request* that a
   manager approves (and thereby applies) or rejects. Every change is kept as an audit trail.
 - **DynDNS token** – created by a manager for one host name; a device uses it to update that host's
   A/AAAA record without signing in.
-- **Administrator** – holder of `ADMIN_ENTITLEMENT` (or listed in `ADMIN_SUBS`): creates and deletes
-  projects, sets their entitlements, is manager everywhere.
+- **Administrator** – holder of `ADMIN_ENTITLEMENT` (or listed in `ADMIN_SUBS`): manages shared
+  zones, creates projects for custom zones, sets team entitlements, is manager everywhere.
 
 | | member | manager | admin |
 |---|---|---|---|
 | View records, request changes, cancel own requests | ✓ | ✓ | ✓ |
 | Change records directly, approve / reject requests | | ✓ | ✓ |
-| See and edit zone (nsupdate) configuration, DynDNS tokens | | ✓ | ✓ |
-| Create / delete projects, change team entitlements | | | ✓ |
+| DynDNS tokens; add and release sub-zones of shared zones they may use | | ✓ | ✓ |
+| See and edit the nsupdate configuration of the project's custom zones | | ✓ | ✓ |
+| Manage shared zones, projects with custom zones, team entitlements | | | ✓ |
+
+Creating a project with a sub-zone is open to everyone allowed in a shared zone, whatever their
+role elsewhere.
 
 ## Run it locally
 
@@ -32,9 +45,9 @@ Project-based management of DNS records over DNS dynamic updates (RFC 2136, the 
 docker compose -f dev/compose.yaml up --build
 ```
 
-Opens on http://localhost:8080 with development sign-in (sign in as `admin` to create a project) and a
-throwaway BIND serving `dev.test`. Add the zone in the UI: zone `dev.test`, server `bind`, key
-`dns-manager-dev`, secret from `dev/bind/named.conf`. The zone `noaxfr.test` refuses zone transfers
+Opens on http://localhost:8080 with development sign-in and a throwaway BIND serving `dev.test`.
+Sign in as `admin` and add `dev.test` under Administration → Shared zones (server `bind`, key
+`dns-manager-dev`, secret from `dev/bind/named.conf`), or create a project with it as a custom zone. The zone `noaxfr.test` refuses zone transfers
 and shows the partial-listing fallback. To act as a manager or member, put the project's entitlement
 into the sign-in form.
 
@@ -66,13 +79,15 @@ Environment variables, see [.env.example](.env.example). Required: `SECRET_KEY`,
 `eduperson_entitlement` scope.
 
 The image listens on port 8000, runs as UID 1000 and stores SQLite in the `/data` volume; set
-`DATABASE_URL` for PostgreSQL. Tables are created at startup (there are no migrations yet).
+`DATABASE_URL` for PostgreSQL. Tables are created at startup; there are no migrations yet, so a
+schema change (new columns) needs a fresh database or a manual `ALTER TABLE`.
 
 ### Name server side
 
 The TSIG key needs `allow-update` (or an `update-policy`) for the zone. If it is also allowed in
 `allow-transfer`, the UI lists the whole zone; otherwise it lists only records written through this
-service. See `dev/bind/named.conf` for a minimal BIND example. All traffic to the name server uses TCP.
+service. For shared zones allow the transfer: without it the service cannot tell whether a new
+sub-zone already has records, and releasing one only removes the records it wrote itself. See `dev/bind/named.conf` for a minimal BIND example. All traffic to the name server uses TCP.
 
 ## API
 
@@ -83,6 +98,8 @@ requests must carry an `X-Requested-With` header.
 |---|---|
 | `GET /api/projects`, `POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}` | projects |
 | `POST /api/projects/{id}/zones`, `PUT/DELETE /api/zones/{id}`, `POST /api/zones/{id}/check` | zones and their backend configuration |
+| `GET /api/shared-zones`, `GET /api/shared-zones/{id}/availability`, `POST /api/projects/{id}/subzones` | shared zones the caller may use; sub-zones |
+| `GET/POST /api/admin/shared-zones`, `PUT/DELETE /api/admin/shared-zones/{id}` | shared zone administration |
 | `GET /api/zones/{id}/records` | read records |
 | `POST /api/zones/{id}/changes` | create / update / delete a record (applied or queued by role) |
 | `GET /api/projects/{id}/changes`, `POST /api/changes/{id}/approve\|reject\|cancel` | requests and history |

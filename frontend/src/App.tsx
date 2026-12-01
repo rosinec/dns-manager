@@ -24,16 +24,20 @@ import {
 import { Globe, LogOut, Moon, Sun } from "lucide-react";
 import { createContext, useContext, useState } from "react";
 import { Link, Route, Routes, useLocation } from "react-router-dom";
-import { api, useLoad, type AppConfig, type Project, type User } from "./api";
+import { api, useLoad, type AppConfig, type Project, type SharedZone, type User } from "./api";
 import { ErrorAlert } from "./components/shared";
 import { Login } from "./pages/Login";
 import { ProjectPage } from "./pages/Project";
 import { Projects } from "./pages/Projects";
+import { SharedZones } from "./pages/SharedZones";
 
 interface Session {
   user: User;
   projects: Project[] | null;
   reloadProjects: () => Promise<void>;
+  /** Shared zones this user may create sub-zones in. */
+  sharedZones: SharedZone[];
+  reloadSharedZones: () => Promise<void>;
 }
 
 const SessionContext = createContext<Session | null>(null);
@@ -136,6 +140,13 @@ function Shell({ session }: { session: Session }) {
                 </NavItem>
               ))}
             </CollapsibleGroup>
+            {session.user.is_admin && (
+              <CollapsibleGroup title="Administration" defaultOpen>
+                <NavItem asChild isActive={pathname === "/admin/shared-zones"}>
+                  <Link to="/admin/shared-zones">Shared zones</Link>
+                </NavItem>
+              </CollapsibleGroup>
+            )}
           </SidebarContent>
         </Sidebar>
         <main className="min-h-[calc(100vh-4rem)] min-w-0 flex-1 bg-background">
@@ -143,6 +154,7 @@ function Shell({ session }: { session: Session }) {
             <Routes>
               <Route path="/" element={<Projects />} />
               <Route path="/projects/:id" element={<ProjectPage />} />
+              {session.user.is_admin && <Route path="/admin/shared-zones" element={<SharedZones />} />}
               <Route path="*" element={<ErrorAlert title="Page not found">There is nothing at this address.</ErrorAlert>} />
             </Routes>
           </Content>
@@ -156,12 +168,23 @@ export function App() {
   const config = useLoad<AppConfig>("/api/config");
   const me = useLoad<User>("/api/me");
   const projects = useLoad<Project[]>(me.data ? "/api/projects" : null);
+  const shared = useLoad<SharedZone[]>(me.data ? "/api/shared-zones" : null);
 
   let body;
   if (me.loading || config.loading) {
     body = null;
   } else if (me.data) {
-    body = <Shell session={{ user: me.data, projects: projects.data, reloadProjects: projects.reload }} />;
+    body = (
+      <Shell
+        session={{
+          user: me.data,
+          projects: projects.data,
+          reloadProjects: projects.reload,
+          sharedZones: shared.data ?? [],
+          reloadSharedZones: shared.reload,
+        }}
+      />
+    );
   } else if (me.error?.status === 401 && config.data) {
     body = (
       <>
