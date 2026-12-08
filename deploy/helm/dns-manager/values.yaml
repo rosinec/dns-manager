@@ -6,29 +6,41 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
-# The app is stateless (sessions live in the database), but there are no schema migrations yet.
+# The app is stateless, but there are no schema migrations yet.
 replicaCount: 1
 
+# What the outside world reaches. By default only the DynDNS endpoint, which devices call with
+# their token; the API is for the portal, which reaches the Service inside the cluster (see
+# networkPolicy.portal). Add "/" to paths to publish the API too, e.g. for a portal elsewhere.
 ingress:
   enabled: true
   host: dns-manager.dyn.cloud.e-infra.cz
   className: nginx-traefik
   clusterIssuer: letsencrypt-gateway
+  paths:
+    - /nic/update
   annotations: {}
 
+# Callers sign in with an access token of this provider, sent by the my.e-infra.cz portal for its
+# signed-in user. The OIDC client in the Secret below is only used to check those tokens.
 oidc:
   issuer: https://login.e-infra.cz/oidc
-  scopes: openid profile email eduperson_entitlement
   entitlementClaim: eduperson_entitlement
+  # Client ids whose access tokens are accepted: the portal's. Empty = any client of the provider.
+  allowedClientIds: []
 
-# Who may create projects and manage all of them. Set at least one, or nobody can create projects.
+# The my.e-infra.cz portal: it owns projects and teams and calls this API with its user's token.
+portal:
+  apiUrl: ""         # required, e.g. https://my.e-infra.cz/api
+  adminScope: ""     # tokens with this scope are administrators (the portal's PORTAL_ADMIN_SCOPE)
+
+# Further administrators (shared zones, zones with their own credentials, manager everywhere).
+# To work with projects they are not on the team of, their token also needs the portal's scope.
 admin:
   entitlement: ""
   subs: []           # OIDC subjects
 
-sessionHours: 8
-
-# Name of an existing Secret with the keys SECRET_KEY, ENCRYPTION_KEY, OIDC_CLIENT_ID and
+# Name of an existing Secret with the keys ENCRYPTION_KEY, OIDC_CLIENT_ID and
 # OIDC_CLIENT_SECRET. It is created by hand so that no secret lives in values or in git.
 existingSecret: dns-manager-secrets
 
@@ -60,8 +72,17 @@ externalDatabase:
 
 networkPolicy:
   enabled: true
-  # Namespace of the ingress controller, the only source allowed to reach the app.
+  # Namespace of the ingress controller; besides the portal below, the only source allowed to
+  # reach the app.
   ingressNamespace: kube-system
+  # Pods of the my.e-infra.cz portal UI, whose /api/dns proxy calls this API at
+  # http://<release>.<this namespace>.svc.cluster.local. Empty namespace = not allowed in.
+  # (The proxy forwards neither X-Forwarded-For nor paths outside /api, so it cannot be used
+  # to fake a DynDNS client address.)
+  portal:
+    namespace: ""
+    podLabels:
+      app.kubernetes.io/name: my-einfra-cz-ui
   # Namespace of the CloudNativePG operator, which must reach the database pods.
   operatorNamespace: cloudnativepg
 

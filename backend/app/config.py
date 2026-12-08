@@ -8,39 +8,57 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./dns-manager.db"
 
-    # Signs the session cookie. Must be set to a long random value.
-    secret_key: str
     # Fernet key (urlsafe base64, 32 bytes) used to encrypt backend secrets (TSIG keys) at rest.
     encryption_key: str
 
-    # Public URL of the service, used to build the OIDC redirect URI.
-    base_url: str = "http://localhost:8000"
-    session_hours: int = 8
-    cookie_secure: bool = True
-
+    # Identity provider. Callers sign in with an access token it issued (see below); the client is
+    # this service's own and is only used to check those tokens.
     oidc_issuer: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
-    oidc_scopes: str = "openid profile email eduperson_entitlement"
+    # Claim of the userinfo answer that carries the user's entitlements.
     oidc_entitlement_claim: str = "eduperson_entitlement"
 
-    # Users holding this entitlement (or listed by subject) may create projects and manage all of them.
+    # Bearer access tokens (sent by the my.e-infra.cz portal for its signed-in user) are checked
+    # by token introspection with the client above, which therefore needs its secret.
+    # Empty = the introspection endpoint from the provider's metadata.
+    oidc_introspection_url: str = ""
+    # Comma-separated client ids whose tokens are accepted (the portal's). Empty = any client of
+    # the provider; set it in production so tokens issued for other services cannot be replayed.
+    oidc_allowed_client_ids: str = ""
+    token_cache_seconds: int = 60
+
+    # API of the my.e-infra.cz portal, e.g. https://my.e-infra.cz/api. It owns projects and teams.
+    portal_api_url: str = ""
+    portal_cache_seconds: int = 30
+    # Projects administrators look at without being on their team; shared by all administrators.
+    portal_admin_cache_seconds: int = 300
+    # Tokens carrying this scope belong to administrators (the portal's PORTAL_ADMIN_SCOPE).
+    portal_admin_scope: str = ""
+
+    # Address this service is reached at from outside, e.g. https://dns.example.org. Only used to
+    # tell users where their devices send DynDNS updates (<public_url>/nic/update).
+    public_url: str = ""
+
+    # Users holding this entitlement (or listed by subject) are administrators too.
     admin_entitlement: str = ""
     admin_subs: str = ""  # comma-separated OIDC subjects
-
-    # Local development only: enables POST /auth/dev-login, which signs in without OIDC.
-    dev_auth_enabled: bool = False
-
-    # Directory with the built UI (index.html + assets). Empty = API only.
-    static_dir: str = ""
 
     @property
     def admin_sub_set(self) -> set[str]:
         return {s.strip() for s in self.admin_subs.split(",") if s.strip()}
 
     @property
+    def allowed_client_id_set(self) -> set[str]:
+        return {s.strip() for s in self.oidc_allowed_client_ids.split(",") if s.strip()}
+
+    @property
     def oidc_enabled(self) -> bool:
         return bool(self.oidc_issuer and self.oidc_client_id)
+
+    @property
+    def bearer_enabled(self) -> bool:
+        return bool(self.oidc_enabled and self.oidc_client_secret)
 
 
 @lru_cache

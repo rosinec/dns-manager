@@ -51,7 +51,7 @@ def list_records(zone_id: int, user: CurrentUser, db: DB):
 @router.post("/zones/{zone_id}/changes", response_model=ChangeOut, status_code=201)
 def submit_change(zone_id: int, body: ChangeIn, user: CurrentUser, db: DB):
     """Managers' changes are applied immediately; members' changes wait for a manager's approval."""
-    zone, role = get_zone(db, user, zone_id)
+    zone, role = get_zone(db, user, zone_id, write=True)
     try:
         name, rtype, ttl, values = validate(
             zone.name,
@@ -98,8 +98,8 @@ def list_changes(
     status: Literal["pending", "applied", "rejected", "failed", "cancelled"] | None = None,
     limit: int = 200,
 ):
-    project, _ = get_project(db, user, project_id)
-    query = select(Change).join(Zone).where(Zone.project_id == project.id)
+    get_project(db, user, project_id)
+    query = select(Change).join(Zone).where(Zone.project_id == project_id)
     if status:
         query = query.where(Change.status == status)
     query = query.order_by(Change.created_at.desc(), Change.id.desc()).limit(min(max(limit, 1), 1000))
@@ -110,14 +110,14 @@ def _reviewable(db, user, change_id: int) -> Change:
     change = db.get(Change, change_id)
     if change is None:
         raise HTTPException(404, "Change not found")
-    get_zone(db, user, change.zone_id, manager=True)
+    get_zone(db, user, change.zone_id, manager=True, write=True)
     if change.status not in ("pending", "failed"):
         raise HTTPException(409, f"This request is already {change.status}")
     return change
 
 
 @router.post("/changes/{change_id}/approve", response_model=ChangeOut)
-def approve(change_id: int, body: ReviewIn, user: CurrentUser, db: DB):
+def approve_change(change_id: int, body: ReviewIn, user: CurrentUser, db: DB):
     """Approve and apply. If the name server rejects it, the request becomes 'failed' and can be retried."""
     change = _reviewable(db, user, change_id)
     change.review_comment = body.comment
@@ -131,7 +131,7 @@ def approve(change_id: int, body: ReviewIn, user: CurrentUser, db: DB):
 
 
 @router.post("/changes/{change_id}/reject", response_model=ChangeOut)
-def reject(change_id: int, body: ReviewIn, user: CurrentUser, db: DB):
+def reject_change(change_id: int, body: ReviewIn, user: CurrentUser, db: DB):
     change = _reviewable(db, user, change_id)
     change.status, change.review_comment = "rejected", body.comment
     change.reviewer_sub, change.reviewer_name, change.reviewed_at = user.sub, user.name, now()
@@ -140,11 +140,11 @@ def reject(change_id: int, body: ReviewIn, user: CurrentUser, db: DB):
 
 
 @router.post("/changes/{change_id}/cancel", response_model=ChangeOut)
-def cancel(change_id: int, user: CurrentUser, db: DB):
+def cancel_change(change_id: int, user: CurrentUser, db: DB):
     change = db.get(Change, change_id)
     if change is None:
         raise HTTPException(404, "Change not found")
-    get_zone(db, user, change.zone_id)
+    get_zone(db, user, change.zone_id, write=True)
     if change.requester_sub != user.sub:
         raise HTTPException(403, "Only the requester can cancel a request")
     if change.status != "pending":

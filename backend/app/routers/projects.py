@@ -1,17 +1,15 @@
-import re
-import unicodedata
-
 from fastapi import APIRouter, HTTPException
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..auth import DB, CurrentUser, User, get_project, get_zone
+from ..auth import DB, CurrentUser, User, get_project, get_zone, my_projects, project_for_admin
 from ..crypto import decrypt_json, encrypt_json
 from ..dns import BACKENDS, BackendError
 from ..dns.records import RecordError, normalize_zone
-from ..models import Change, Project, SharedZone, Zone
-from ..schemas import ProjectIn, ProjectOut, ProjectUpdate, SubzoneIn, ZoneIn, ZoneOut, ZoneRemoved
+from ..models import Change, SharedZone, Zone
+from ..portal import PortalProject
+from ..schemas import CheckResult, ProjectOut, SubzoneIn, ZoneIn, ZoneOut, ZoneRemoved
 from ..services import backend_for, purge_subzone
 
 router = APIRouter(prefix="/api")
@@ -31,21 +29,22 @@ def zone_out(zone: Zone, role: str) -> ZoneOut:
     )
 
 
-def project_out(db: Session, project: Project, role: str) -> ProjectOut:
-    manager = role == "manager"
+def project_out(db: Session, project: PortalProject, role: str, zones: list[Zone] | None = None) -> ProjectOut:
+    if zones is None:
+        zones = list(db.scalars(select(Zone).where(Zone.project_id == project.id)))
     pending = db.scalar(
         select(func.count(Change.id)).join(Zone).where(Zone.project_id == project.id, Change.status == "pending")
     )
     return ProjectOut(
         id=project.id,
-        slug=project.slug,
         name=project.name,
         description=project.description,
         role=role,
-        manager_entitlement=project.manager_entitlement if manager else None,
-        member_entitlement=project.member_entitlement if manager else None,
-        custom_zones=project.custom_zones,
-        zones=[zone_out(z, role) for z in sorted(project.zones, key=lambda z: z.name)],
+        personal=project.personal,
+        team_name=project.team_name,
+        expired=project.expired,
+        in_portal=project.in_portal,
+        zones=[zone_out(z, role) for z in sorted(zones, key=lambda z: z.name)],
         pending_changes=pending or 0,
     )
 
@@ -55,72 +54,30 @@ def require_admin(user: User) -> None:
         raise HTTPException(403, "Only administrators can do this")
 
 
-def _unique_slug(db: Session, text: str) -> str:
-    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    base = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")[:50].strip("-") or "project"
-    slug, n = base, 1
-    while db.scalar(select(Project).where(Project.slug == slug)):
-        n += 1
-        slug = f"{base}-{n}"
-    return slug
-
-
 @router.get("/projects", response_model=list[ProjectOut])
 def list_projects(user: CurrentUser, db: DB):
-    out = []
-    for project in db.scalars(select(Project).order_by(Project.name)):
-        role = user.role_in(project)
-        if role:
-            out.append(project_out(db, project, role))
-    return out
+    """The caller's projects in the portal, with their zones here (a project may have none yet).
+    Administrators also get every other project that has zones, including those whose portal
+    project is gone (``in_portal`` false), so that such zones can be found and released."""
+    mine = my_projects(user)
+    zones: dict[int, list[Zone]] = {}
+    query = select(Zone) if user.is_admin else select(Zone).where(Zone.project_id.in_(mine))
+    for zone in db.scalars(query):
+        zones.setdefault(zone.project_id, []).append(zone)
 
-
-@router.post("/projects", response_model=ProjectOut, status_code=201)
-def create_project(body: ProjectIn, user: CurrentUser, db: DB):
-    """Anyone allowed in a shared zone can create a project with a sub-zone there and becomes its
-    manager. Projects for custom zones (no sub-zone) are created by administrators."""
-    from .shared_zones import create_subzone
-
-    if not user.is_admin and (body.subzone is None or body.manager_entitlement or body.member_entitlement):
-        raise HTTPException(403, "Only administrators can create projects without a shared zone or set entitlements")
-    if body.slug and db.scalar(select(Project).where(Project.slug == body.slug)):
-        raise HTTPException(409, f"Project '{body.slug}' already exists")
-    project = Project(
-        slug=body.slug or _unique_slug(db, body.subzone.name if body.subzone else body.name),
-        name=body.name,
-        description=body.description,
-        manager_entitlement=body.manager_entitlement,
-        member_entitlement=body.member_entitlement,
-        manager_subs=[user.sub],
-        custom_zones=body.subzone is None,
-    )
-    db.add(project)
-    if body.subzone:
-        try:
-            create_subzone(db, user, project, body.subzone)
-        except HTTPException:
-            db.rollback()
-            raise
-    db.commit()
-    return project_out(db, project, "manager")
+    out = [
+        project_out(db, p, "manager" if user.is_admin else p.role, zones.get(p.id, []))
+        for p in mine.values()
+    ]
+    for project_id in zones.keys() - mine.keys():  # administrators only
+        project = project_for_admin(db, user, project_id)
+        out.append(project_out(db, project, "manager", zones[project_id]))
+    return sorted(out, key=lambda p: (p.name.lower(), p.id))
 
 
 @router.get("/projects/{project_id}", response_model=ProjectOut)
 def read_project(project_id: int, user: CurrentUser, db: DB):
     project, role = get_project(db, user, project_id)
-    return project_out(db, project, role)
-
-
-@router.patch("/projects/{project_id}", response_model=ProjectOut)
-def update_project(project_id: int, body: ProjectUpdate, user: CurrentUser, db: DB):
-    project, role = get_project(db, user, project_id, manager=True)
-    data = body.model_dump(exclude_unset=True, exclude_none=True)
-    # Who is on the team is decided by administrators, not by the team itself.
-    if {"manager_entitlement", "member_entitlement"} & data.keys():
-        require_admin(user)
-    for key, value in data.items():
-        setattr(project, key, value)
-    db.commit()
     return project_out(db, project, role)
 
 
@@ -134,22 +91,6 @@ def _release(db: Session, zone: Zone, force: bool) -> tuple[int, bool]:
         if force:
             return 0, False
         raise HTTPException(502, f"Records of {zone.name} could not be deleted from the name server: {e}") from e
-
-
-@router.delete("/projects/{project_id}", response_model=ZoneRemoved)
-def delete_project(project_id: int, user: CurrentUser, db: DB, force: bool = False):
-    """Managers can delete a project that only has shared sub-zones (or none); their records are
-    removed from the name server. Projects with custom zones are deleted by administrators."""
-    project, _ = get_project(db, user, project_id, manager=True)
-    if any(z.shared_zone is None for z in project.zones) or project.custom_zones:
-        require_admin(user)
-    purged, complete = 0, True
-    for zone in project.zones:
-        n, ok = _release(db, zone, force)
-        purged, complete = purged + n, complete and ok
-    db.delete(project)
-    db.commit()
-    return ZoneRemoved(purged_names=purged, purge_complete=complete)
 
 
 # -- zones -------------------------------------------------------------------------------------
@@ -187,10 +128,13 @@ def list_backends(user: CurrentUser):
 
 @router.post("/projects/{project_id}/zones", response_model=ZoneOut, status_code=201)
 def create_zone(project_id: int, body: ZoneIn, user: CurrentUser, db: DB):
-    """Attach a zone with its own credentials (administrators, and managers of projects set up for it)."""
-    project, role = get_project(db, user, project_id, manager=True)
-    if not (user.is_admin or project.custom_zones):
-        raise HTTPException(403, "This project can only use shared zones; ask an administrator for a custom zone")
+    """Attach a zone with its own credentials to a project (administrators only; the project's
+    managers can then see and edit its configuration)."""
+    if not user.is_admin:
+        raise HTTPException(403, "Only administrators can attach a zone with its own credentials")
+    project, role = get_project(db, user, project_id)
+    if not project.in_portal:
+        raise HTTPException(404, "Project not found")
     name, config, secrets = validated_backend(body.name, body.backend, body.config, body.secrets)
     if db.scalar(select(Zone).where(Zone.name == name)):
         raise HTTPException(409, f"Zone {name} is already managed by a project")
@@ -214,15 +158,17 @@ def create_zone(project_id: int, body: ZoneIn, user: CurrentUser, db: DB):
 def add_subzone(project_id: int, body: SubzoneIn, user: CurrentUser, db: DB):
     from .shared_zones import create_subzone
 
-    project, role = get_project(db, user, project_id, manager=True)
-    zone = create_subzone(db, user, project, body)
+    project, role = get_project(db, user, project_id, manager=True, write=True)
+    if not project.in_portal:
+        raise HTTPException(404, "Project not found")
+    zone = create_subzone(db, user, project.id, body)
     db.commit()
     return zone_out(zone, role)
 
 
 @router.put("/zones/{zone_id}", response_model=ZoneOut)
 def update_zone(zone_id: int, body: ZoneIn, user: CurrentUser, db: DB):
-    zone, role = get_zone(db, user, zone_id, manager=True)
+    zone, role = get_zone(db, user, zone_id, manager=True, write=True)
     if zone.shared_zone is not None:
         raise HTTPException(403, "A sub-zone of a shared zone is configured by administrators")
     keep = decrypt_json(zone.secrets_encrypted) if body.backend == zone.backend else None
@@ -247,7 +193,7 @@ def delete_zone(zone_id: int, user: CurrentUser, db: DB, force: bool = False):
     return ZoneRemoved(purged_names=purged, purge_complete=complete)
 
 
-@router.post("/zones/{zone_id}/check")
+@router.post("/zones/{zone_id}/check", response_model=CheckResult)
 def check_zone(zone_id: int, user: CurrentUser, db: DB):
     zone, _ = get_zone(db, user, zone_id, manager=True)
     try:

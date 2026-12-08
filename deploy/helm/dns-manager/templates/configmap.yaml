@@ -4,11 +4,14 @@ metadata:
   name: {{ include "dns-manager.fullname" . }}
   labels: {{- include "dns-manager.labels" . | nindent 4 }}
 data:
-  BASE_URL: {{ printf "https://%s" .Values.ingress.host | quote }}
   OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}
-  OIDC_SCOPES: {{ .Values.oidc.scopes | quote }}
   OIDC_ENTITLEMENT_CLAIM: {{ .Values.oidc.entitlementClaim | quote }}
+  OIDC_ALLOWED_CLIENT_IDS: {{ join "," .Values.oidc.allowedClientIds | quote }}
+  PORTAL_API_URL: {{ required "portal.apiUrl is required: projects and teams live in the portal" .Values.portal.apiUrl | quote }}
+  {{- if .Values.ingress.enabled }}
+  PUBLIC_URL: {{ printf "https://%s" .Values.ingress.host | quote }}
+  {{- end }}
+  PORTAL_ADMIN_SCOPE: {{ .Values.portal.adminScope | quote }}
   ADMIN_ENTITLEMENT: {{ .Values.admin.entitlement | quote }}
   ADMIN_SUBS: {{ join "," .Values.admin.subs | quote }}
-  SESSION_HOURS: {{ .Values.sessionHours | quote }}
   FORWARDED_ALLOW_IPS: {{ .Values.forwardedAllowIps | quote }}

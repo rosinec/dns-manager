@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from app.dns.records import RecordError, normalize_name, validate
 from app.main import app
 
-from .conftest import MANAGERS, FakeBackend
+from .conftest import PROJECT, FakeBackend, clear_caches
 
 
 def add(client, zone, **kw):
@@ -12,51 +12,117 @@ def add(client, zone, **kw):
     return client.post(f"/api/zones/{zone['id']}/changes", json=body)
 
 
-def test_requires_login_and_csrf_header(zone, manager):
-    assert TestClient(app).get("/api/projects").status_code == 401
-    r = manager.post(f"/api/zones/{zone['id']}/changes", json={}, headers={"X-Requested-With": ""})
-    assert r.status_code in (403, 422)
-    bare = TestClient(app, cookies=manager.cookies)
-    assert bare.get("/api/projects").status_code == 200
-    assert bare.post(f"/api/zones/{zone['id']}/changes", json={}).status_code == 403
+def test_requires_sign_in(zone):
+    for path in ("/api/me", "/api/projects", f"/api/projects/{PROJECT}", f"/api/zones/{zone['id']}/records"):
+        r = TestClient(app).get(path)
+        assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer", path
 
 
 def test_visibility_by_role(zone, admin, manager, member, outsider):
-    pid = zone["project_id"]
-    assert outsider.get("/api/projects").json() == []
-    assert outsider.get(f"/api/projects/{pid}").status_code == 404
+    assert [p["id"] for p in outsider.get("/api/projects").json()] == [30]  # only their own
+    assert outsider.get(f"/api/projects/{PROJECT}").status_code == 404
     assert outsider.get(f"/api/zones/{zone['id']}/records").status_code == 404
+    assert outsider.get(f"/api/projects/{PROJECT}/changes").status_code == 404
 
-    as_member = member.get(f"/api/projects/{pid}").json()
+    as_member = member.get(f"/api/projects/{PROJECT}").json()
     assert as_member["role"] == "member"
     assert as_member["zones"][0]["config"] is None
-    assert as_member["manager_entitlement"] is None
 
-    as_manager = manager.get(f"/api/projects/{pid}").json()
-    assert as_manager["role"] == "manager"
+    as_manager = manager.get(f"/api/projects/{PROJECT}").json()
+    assert as_manager == {
+        **as_manager, "id": PROJECT, "name": "Proj", "role": "manager", "personal": False, "team_name": "Proj team",
+        "expired": False, "in_portal": True, "pending_changes": 0,
+    }  # fmt: skip
     assert as_manager["zones"][0]["name"] == "example.org"
     assert as_manager["zones"][0]["config"] == {"server": "ns.test"}
-    assert "s3cr3t" not in manager.get(f"/api/projects/{pid}").text
+    assert "s3cr3t" not in manager.get(f"/api/projects/{PROJECT}").text
 
 
 def test_member_cannot_manage(zone, member):
-    pid, zid = zone["project_id"], zone["id"]
+    zid = zone["id"]
     zone_body = {"name": "other.org", "backend": "fake", "secrets": {"key_secret": "x"}}
-    assert member.post(f"/api/projects/{pid}/zones", json=zone_body).status_code == 403
+    assert member.post(f"/api/projects/{PROJECT}/zones", json=zone_body).status_code == 403
+    assert member.post(f"/api/projects/{PROJECT}/subzones", json={"shared_zone_id": 1, "name": "x"}).status_code == 403
     assert member.put(f"/api/zones/{zid}", json={**zone_body, "name": "example.org"}).status_code == 403
     assert member.delete(f"/api/zones/{zid}").status_code == 403
     assert member.post(f"/api/zones/{zid}/check").status_code == 403
     assert member.get(f"/api/zones/{zid}/dyndns-tokens").status_code == 403
     assert member.post(f"/api/zones/{zid}/dyndns-tokens", json={"name": "home"}).status_code == 403
-    assert member.post("/api/projects", json={"slug": "x", "name": "X"}).status_code == 403
 
 
-def test_only_admin_changes_team(zone, admin, manager):
-    pid = zone["project_id"]
-    assert manager.patch(f"/api/projects/{pid}", json={"description": "hi"}).status_code == 200
-    assert manager.patch(f"/api/projects/{pid}", json={"member_entitlement": "urn:x"}).status_code == 403
-    assert admin.patch(f"/api/projects/{pid}", json={"member_entitlement": "urn:x"}).status_code == 200
-    assert manager.delete(f"/api/projects/{pid}").status_code == 403
+def test_only_admin_attaches_zones_with_their_own_credentials(zone, admin, manager):
+    body = {"name": "other.org", "backend": "fake", "secrets": {"key_secret": "x"}}
+    assert manager.post(f"/api/projects/{PROJECT}/zones", json=body).status_code == 403
+    assert admin.post("/api/projects/999/zones", json=body).status_code == 404  # no such project in the portal
+    assert admin.post(f"/api/projects/{PROJECT}/zones", json=body).status_code == 201
+    # ... which the project's managers then see and may reconfigure or stop managing.
+    other = next(z for z in manager.get(f"/api/projects/{PROJECT}").json()["zones"] if z["name"] == "other.org")
+    assert other["config"] == {"server": "ns.test"}
+    assert manager.delete(f"/api/zones/{other['id']}").status_code == 200
+
+
+def test_projects_cannot_be_created_or_changed_here(zone, admin):
+    assert admin.post("/api/projects", json={"name": "X"}).status_code == 405
+    assert admin.patch(f"/api/projects/{PROJECT}", json={"name": "X"}).status_code == 405
+    assert admin.delete(f"/api/projects/{PROJECT}").status_code == 405
+
+
+def test_roles_follow_the_portal(zone, world, member):
+    assert add(member, zone).json()["status"] == "pending"
+    world.teams[PROJECT]["mem"] = "owner"
+    clear_caches()  # the portal's answer is cached for a short while
+    assert add(member, zone, name="now").json()["status"] == "applied"
+    del world.teams[PROJECT]["mem"]
+    clear_caches()
+    assert member.get(f"/api/zones/{zone['id']}/records").status_code == 404
+
+
+def test_expired_project_is_read_only(zone, world, admin, manager, member):
+    pending = add(member, zone).json()["id"]
+    token = manager.post(f"/api/zones/{zone['id']}/dyndns-tokens", json={"name": "home"}).json()
+    world.projects[PROJECT]["expired"] = True
+    clear_caches()
+
+    assert manager.get(f"/api/projects/{PROJECT}").json()["expired"] is True
+    assert manager.get(f"/api/zones/{zone['id']}/records").status_code == 200
+    assert add(manager, zone, name="new").status_code == 409
+    assert manager.post(f"/api/changes/{pending}/approve", json={}).status_code == 409
+    assert member.post(f"/api/changes/{pending}/cancel").status_code == 409
+    assert manager.post(f"/api/zones/{zone['id']}/dyndns-tokens", json={"name": "x"}).status_code == 409
+    body = {"name": "example.org", "backend": "fake", "default_ttl": 300}
+    assert manager.put(f"/api/zones/{zone['id']}", json=body).status_code == 409
+    assert FakeBackend.store == {}
+
+    # Devices keep updating, tokens can still be revoked, and administrators are not held back.
+    device = TestClient(app).get("/nic/update?myip=198.51.100.7", auth=("x", token["token"]))
+    assert device.text == "good 198.51.100.7\n"
+    assert manager.delete(f"/api/dyndns-tokens/{token['id']}").status_code == 204
+    assert add(admin, zone, name="fix").json()["status"] == "applied"
+
+
+def test_zones_of_a_project_gone_from_the_portal(zone, world, admin, manager):
+    del world.projects[PROJECT], world.teams[PROJECT]
+    clear_caches()
+    assert manager.get(f"/api/projects/{PROJECT}").status_code == 404
+    assert manager.get(f"/api/zones/{zone['id']}/records").status_code == 404
+
+    orphan = next(p for p in admin.get("/api/projects").json() if p["id"] == PROJECT)
+    assert orphan["in_portal"] is False and orphan["name"] == f"Project {PROJECT}"
+    assert [z["name"] for z in orphan["zones"]] == ["example.org"]
+    # Nothing new can be attached to it, but its zones can be released.
+    body = {"name": "other.org", "backend": "fake", "secrets": {"key_secret": "x"}}
+    assert admin.post(f"/api/projects/{PROJECT}/zones", json=body).status_code == 404
+    assert admin.delete(f"/api/zones/{zone['id']}").status_code == 200
+    assert admin.get(f"/api/projects/{PROJECT}").status_code == 404
+
+
+@pytest.mark.parametrize(("portal_status", "expected"), [(401, 401), (403, 403), (500, 502)])
+def test_portal_errors(zone, world, manager, portal_status, expected):
+    clear_caches()
+    world.portal_status = portal_status
+    assert manager.get("/api/projects").status_code == expected
+    assert manager.get(f"/api/zones/{zone['id']}/records").status_code == expected
+    assert add(manager, zone).status_code == expected
 
 
 def test_manager_crud_applies_immediately(zone, manager):
@@ -78,6 +144,7 @@ def test_manager_crud_applies_immediately(zone, manager):
 
 def test_member_request_needs_approval(zone, manager, member):
     pid = zone["project_id"]
+    assert pid == PROJECT
     r = add(member, zone, comment="please")
     assert r.status_code == 201 and r.json()["status"] == "pending"
     cid = r.json()["id"]
@@ -129,10 +196,10 @@ def test_zone_update_keeps_secret_and_rejects_duplicates(zone, admin, manager):
     assert add(manager, zone).json()["ttl"] == 300  # still works, so the stored secret survived
 
     dup = {"name": "example.org", "backend": "fake", "secrets": {"key_secret": "x"}}
-    assert manager.post(f"/api/projects/{zone['project_id']}/zones", json=dup).status_code == 409
-    assert manager.post(f"/api/projects/{zone['project_id']}/zones", json={**dup, "name": "x"}).status_code == 422
+    assert admin.post(f"/api/projects/{PROJECT}/zones", json=dup).status_code == 409
+    assert admin.post(f"/api/projects/{PROJECT}/zones", json={**dup, "name": "x"}).status_code == 422
     nsupdate = {"name": "a.org", "config": {"server": "ns", "key_name": "k"}, "secrets": {"key_secret": "not base64!"}}
-    assert manager.post(f"/api/projects/{zone['project_id']}/zones", json=nsupdate).status_code == 422
+    assert admin.post(f"/api/projects/{PROJECT}/zones", json=nsupdate).status_code == 422
 
 
 def test_dyndns(zone, manager):
@@ -166,9 +233,15 @@ def test_dyndns(zone, manager):
     assert device.get("/nic/update?myip=198.51.100.9", auth=("x", token)).status_code == 401
 
 
-def test_admin_sees_everything(zone, admin):
-    assert admin.get("/api/projects").json()[0]["role"] == "manager"
-    assert MANAGERS == admin.get("/api/projects").json()[0]["manager_entitlement"]
+def test_admin_sees_every_project_with_zones(zone, world, admin):
+    world.add_project(1, "admin", {"admin": "owner"}, personal=True)
+    clear_caches()
+    projects = {p["id"]: p for p in admin.get("/api/projects").json()}
+    # Their own project (no zones yet) and the team project they are not on; not zone-less others.
+    assert set(projects) == {1, PROJECT}
+    assert projects[PROJECT] == {**projects[PROJECT], "name": "Proj", "role": "manager", "in_portal": True}
+    assert projects[PROJECT]["zones"][0]["config"] == {"server": "ns.test"}
+    assert projects[1]["zones"] == [] and projects[1]["personal"] is True
 
 
 def test_record_validation():
