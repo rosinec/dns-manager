@@ -4,7 +4,7 @@ import pytest
 
 from app.dns import RRSet
 
-from .conftest import PROJECT, FakeBackend, login
+from .conftest import PROJECT, FakeBackend, login, order_zone
 
 EIC = "urn:test:eic:members"
 # Eve's personal project in the portal.
@@ -33,7 +33,8 @@ def eic(world):
 
 
 def add_subzone(client, shared, name="portal", project=EVE):
-    return client.post(f"/api/projects/{project}/subzones", json={"shared_zone_id": shared["id"], "name": name})
+    """Ordered in the portal and provisioned, as users get a sub-zone."""
+    return order_zone(client, project, {"shared_zone_id": shared["id"], "name": name})
 
 
 def seed(name, rtype="A", value="192.0.2.1"):
@@ -129,7 +130,7 @@ def test_subzone_with_existing_records_is_not_handed_out(shared, eic):
     assert add_subzone(eic, shared).status_code == 201
 
 
-def test_release_deletes_records_from_the_server(shared, eic):
+def test_release_deletes_records_from_the_server(shared, eic, admin):
     seed("portalx")  # similar name, different sub-zone
     zone = add_subzone(eic, shared).json()
     for name in ("@", "a", "b.c"):
@@ -137,30 +138,30 @@ def test_release_deletes_records_from_the_server(shared, eic):
     seed("manual.portal", "TXT", "made with nsupdate by hand")
 
     FakeBackend.fail_delete = True
-    assert eic.delete(f"/api/zones/{zone['id']}").status_code == 502
+    assert admin.delete(f"/api/zones/{zone['id']}").status_code == 502
     assert len(eic.get(f"/api/projects/{EVE}").json()["zones"]) == 1  # kept
     FakeBackend.fail_delete = False
 
-    assert eic.delete(f"/api/zones/{zone['id']}").json() == {"purged_names": 4, "purge_complete": True}
+    assert admin.delete(f"/api/zones/{zone['id']}").json() == {"purged_names": 4, "purge_complete": True}
     assert set(FakeBackend.store) == {("eicapp.cz", "portalx", "A")}
     assert eic.get(f"/api/shared-zones/{shared['id']}/availability?name=portal").json()["available"]
 
 
-def test_release_without_zone_transfer_uses_tracked_records(shared, eic):
+def test_release_without_zone_transfer_uses_tracked_records(shared, eic, admin):
     zone = add_subzone(eic, shared).json()
     eic.post(f"/api/zones/{zone['id']}/changes", json={"action": "create", "name": "a", "type": "A", "values": ["192.0.2.9"]})
     seed("manual.portal")
     FakeBackend.listing = False
-    assert eic.delete(f"/api/zones/{zone['id']}").json() == {"purged_names": 1, "purge_complete": False}
+    assert admin.delete(f"/api/zones/{zone['id']}").json() == {"purged_names": 1, "purge_complete": False}
     assert set(FakeBackend.store) == {("eicapp.cz", "manual.portal", "A")}
 
 
-def test_forced_release(shared, eic):
+def test_forced_release(shared, eic, admin):
     zone = add_subzone(eic, shared).json()
     eic.post(f"/api/zones/{zone['id']}/changes", json={"action": "create", "name": "a", "type": "A", "values": ["192.0.2.9"]})
     FakeBackend.fail_delete = True
-    assert eic.delete(f"/api/zones/{zone['id']}").status_code == 502
-    r = eic.delete(f"/api/zones/{zone['id']}?force=true")
+    assert admin.delete(f"/api/zones/{zone['id']}").status_code == 502
+    r = admin.delete(f"/api/zones/{zone['id']}?force=true")
     assert r.json() == {"purged_names": 0, "purge_complete": False}
     assert eic.get(f"/api/projects/{EVE}").json()["zones"] == []
 
@@ -182,7 +183,7 @@ def test_more_subzones_and_shared_zone_lifecycle(shared, admin, eic, zone, manag
     assert admin.get("/api/admin/shared-zones").json()[0]["subzones"] == 2
     assert admin.delete(f"/api/admin/shared-zones/{shared['id']}").status_code == 409
     for z in (first, r.json()):
-        assert eic.delete(f"/api/zones/{z['id']}").status_code == 200
+        assert admin.delete(f"/api/zones/{z['id']}").status_code == 200
     assert admin.delete(f"/api/admin/shared-zones/{shared['id']}").status_code == 204
 
 

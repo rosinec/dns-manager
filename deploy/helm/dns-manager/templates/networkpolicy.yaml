@@ -15,7 +15,7 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}
-        {{- with .Values.networkPolicy.portal }}
+        {{- range (list .Values.networkPolicy.portal .Values.networkPolicy.portalBackend) }}
         {{- if .namespace }}
         # One element: pods with these labels in that namespace, not either of the two.
         - namespaceSelector:

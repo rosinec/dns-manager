@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     # Tokens carrying this scope belong to administrators (the portal's PORTAL_ADMIN_SCOPE).
     portal_admin_scope: str = ""
 
+    # Shared with the portal's Provisioner entry of this service: it signs the commands the portal
+    # sends after an order is approved (POST /provisioner/commands) and the outcomes reported
+    # back. Empty = the endpoint is off and zones can only be attached by administrators.
+    provisioner_secret: str = ""
+    # A zone asked for in the order wizard is held this long for the order to be approved.
+    zone_request_days: int = 30
+
     # Address this service is reached at from outside, e.g. https://dns.example.org. Only used to
     # tell users where their devices send DynDNS updates (<public_url>/nic/update).
     public_url: str = ""

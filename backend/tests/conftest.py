@@ -1,11 +1,16 @@
+import itertools
+import json
 import os
+import re
 import time
+from uuid import uuid4
 
 from cryptography.fernet import Fernet
 
 ISSUER = "https://idp.test/oidc"
 PORTAL = "https://portal.test/api"
 ADMIN_SCOPE = "portal-admin"
+PROVISIONER_SECRET = "pr0visioner"
 
 os.environ.update(
     ENCRYPTION_KEY=Fernet.generate_key().decode(),
@@ -18,6 +23,7 @@ os.environ.update(
     PORTAL_ADMIN_SCOPE=ADMIN_SCOPE,
     ADMIN_ENTITLEMENT="",
     ADMIN_SUBS="",
+    PROVISIONER_SECRET=PROVISIONER_SECRET,
 )
 
 import httpx  # noqa: E402
@@ -41,6 +47,7 @@ class FakeBackend(DNSBackend):
     store: dict[tuple[str, str, str], RRSet] = {}
     listing = True
     fail_delete = False
+    fail_check = False
 
     class Config(BaseModel):
         server: str = "ns.test"
@@ -74,7 +81,8 @@ class FakeBackend(DNSBackend):
             del self.store[key]
 
     def check(self):
-        pass
+        if FakeBackend.fail_check:
+            raise BackendError("bad key")
 
 
 BACKENDS["fake"] = FakeBackend
@@ -95,6 +103,8 @@ class World:
         self.calls: list[str] = []
         self.idp_down = False
         self.portal_status = 200
+        # What this service reported to the portal about its commands, in order.
+        self.driver_events: list[dict] = []
 
     def add_project(self, project_id: int, name: str, team: dict[str, str], personal=False, expired=False, **more):
         self.projects[project_id] = {
@@ -135,6 +145,12 @@ class World:
         self.calls.append(path)
         if self.portal_status != 200:
             return httpx.Response(self.portal_status, json={"detail": "no"})
+        driver = re.fullmatch(r"/api/service-instances/(\d+)/driver-events/", path)
+        if driver:  # signed with the provisioner's secret instead of a user's token
+            timestamp, _, signature = request.headers["x-einfra-signature"].removeprefix("t=").partition(",v1=")
+            assert signature == portal.sign(timestamp, request.content.decode(), PROVISIONER_SECRET)
+            self.driver_events.append({"instance": int(driver[1]), **json.loads(request.content)})
+            return httpx.Response(200, json={})
         claims = self.tokens[request.headers["authorization"].removeprefix("Bearer ")]
         sub, admin = claims["sub"], ADMIN_SCOPE in claims.get("scope", "").split()
         if path == "/api/me/projects/":
@@ -162,6 +178,59 @@ def login(sub: str, *entitlements: str, admin: bool = False) -> TestClient:
     return TestClient(app, headers={"Authorization": f"Bearer {sub}"})
 
 
+def send_command(command: str, instance: int, project: int, spec: dict | None = None, **more):
+    """Deliver a command the way the portal does after an order was approved (or terminated)."""
+    payload = {
+        "command_id": more.get("command_id") or str(uuid4()),
+        "command": command,
+        "service_instance": {
+            "id": instance,
+            "external_id": "",
+            "spec": spec or {},
+            "service_type": 1,
+            "project": project,
+            "state": "requested",
+        },
+    }
+    body = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+    timestamp = str(more.get("timestamp") or int(time.time()))
+    signature = portal.sign(timestamp, body, more.get("secret", PROVISIONER_SECRET))
+    return TestClient(app).post(
+        "/provisioner/commands",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Einfra-Signature": f"t={timestamp},v1={signature}"},
+    )
+
+
+class Ordered:
+    """Stands in for the HTTP answer of a direct creation: the zone an approved order produced."""
+
+    status_code = 201
+
+    def __init__(self, zone: dict, instance: int):
+        self.zone, self.instance, self.text = zone, instance, json.dumps(zone)
+
+    def json(self) -> dict:
+        return self.zone
+
+
+_instances = itertools.count(1000)
+
+
+def order_zone(client: TestClient, project: int, body: dict):
+    """A zone the way users get one: asked for in the order wizard, then provisioned on approval.
+    Returns the refusal of the request, or the zone (see Ordered)."""
+    r = client.post(f"/api/projects/{project}/zone-requests", json=body)
+    if r.status_code != 201:
+        return r
+    request, instance = r.json(), next(_instances)
+    spec = {"mode": "shared" if request["shared_zone"] else "own", "zone": request["name"], "request": request["id"]}
+    assert send_command("provision", instance, project, spec).status_code == 202
+    assert world_now.driver_events[-1]["event"] == "provision_succeeded", world_now.driver_events[-1]
+    zones = client.get(f"/api/projects/{project}").json()["zones"]
+    return Ordered(next(z for z in zones if z["name"] == request["name"]), instance)
+
+
 @pytest.fixture(autouse=True)
 def world(monkeypatch):
     global world_now
@@ -170,6 +239,7 @@ def world(monkeypatch):
     FakeBackend.store = {}
     FakeBackend.listing = True
     FakeBackend.fail_delete = False
+    FakeBackend.fail_check = False
 
     w = world_now = World()
     w.add_project(PROJECT, "Proj", {"mgr": "owner", "mem": "member"})

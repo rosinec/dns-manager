@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from fastapi import APIRouter, HTTPException
 from pydantic import ValidationError
 from sqlalchemy import func, select
@@ -7,10 +9,20 @@ from ..auth import DB, CurrentUser, User, get_project, get_zone, my_projects, pr
 from ..crypto import decrypt_json, encrypt_json
 from ..dns import BACKENDS, BackendError
 from ..dns.records import RecordError, normalize_zone
-from ..models import Change, SharedZone, Zone
+from ..models import Change, SharedZone, Zone, ZoneRequest, now
 from ..portal import PortalProject
-from ..schemas import CheckResult, ProjectOut, SubzoneIn, ZoneIn, ZoneOut, ZoneRemoved
+from ..schemas import (
+    CheckResult,
+    ProjectOut,
+    SubzoneIn,
+    ZoneIn,
+    ZoneOut,
+    ZoneRemoved,
+    ZoneRequestIn,
+    ZoneRequestOut,
+)
 from ..services import backend_for, purge_subzone
+from ..zone_requests import drop_expired, expires_at, held_by_another, project_slug, request_out
 
 router = APIRouter(prefix="/api")
 
@@ -26,6 +38,7 @@ def zone_out(zone: Zone, role: str) -> ZoneOut:
         # A shared zone's connection details belong to administrators, not to the project.
         config=zone.config if role == "manager" and shared is None else None,
         shared_zone=shared.name if shared else None,
+        service_instance=zone.service.instance_id if zone.service else None,
     )
 
 
@@ -35,6 +48,7 @@ def project_out(db: Session, project: PortalProject, role: str, zones: list[Zone
     pending = db.scalar(
         select(func.count(Change.id)).join(Zone).where(Zone.project_id == project.id, Change.status == "pending")
     )
+    requests = db.scalars(select(ZoneRequest).where(ZoneRequest.project_id == project.id).order_by(ZoneRequest.name))
     return ProjectOut(
         id=project.id,
         name=project.name,
@@ -44,7 +58,9 @@ def project_out(db: Session, project: PortalProject, role: str, zones: list[Zone
         team_name=project.team_name,
         expired=project.expired,
         in_portal=project.in_portal,
+        slug=project_slug(project),
         zones=[zone_out(z, role) for z in sorted(zones, key=lambda z: z.name)],
+        zone_requests=[request_out(r) for r in requests if expires_at(r) > now()],
         pending_changes=pending or 0,
     )
 
@@ -117,6 +133,17 @@ def validated_backend(
     return name, config, secrets
 
 
+def check_own_zone(db: Session, name: str, project_id: int) -> None:
+    """HTTP 409 unless the project can have ``name`` as a zone with its own credentials."""
+    if db.scalar(select(Zone).where(Zone.name == name)):
+        raise HTTPException(409, f"Zone {name} is already managed by a project")
+    for shared in db.scalars(select(SharedZone)):
+        if name == shared.name or name.endswith("." + shared.name):
+            raise HTTPException(409, f"{name} belongs to the shared zone {shared.name}; add it as a sub-zone")
+    if held_by_another(db, name, project_id):
+        raise HTTPException(409, f"Zone {name} is already requested by another project")
+
+
 @router.get("/backends")
 def list_backends(user: CurrentUser):
     """JSON schemas of the available backends, for building configuration forms."""
@@ -136,11 +163,7 @@ def create_zone(project_id: int, body: ZoneIn, user: CurrentUser, db: DB):
     if not project.in_portal:
         raise HTTPException(404, "Project not found")
     name, config, secrets = validated_backend(body.name, body.backend, body.config, body.secrets)
-    if db.scalar(select(Zone).where(Zone.name == name)):
-        raise HTTPException(409, f"Zone {name} is already managed by a project")
-    for shared in db.scalars(select(SharedZone)):
-        if name == shared.name or name.endswith("." + shared.name):
-            raise HTTPException(409, f"{name} belongs to the shared zone {shared.name}; add it as a sub-zone")
+    check_own_zone(db, name, project.id)
     zone = Zone(
         project_id=project.id,
         name=name,
@@ -156,14 +179,74 @@ def create_zone(project_id: int, body: ZoneIn, user: CurrentUser, db: DB):
 
 @router.post("/projects/{project_id}/subzones", response_model=ZoneOut, status_code=201)
 def add_subzone(project_id: int, body: SubzoneIn, user: CurrentUser, db: DB):
+    """Give a project a sub-zone of a shared zone at once (administrators only). Everybody else
+    orders one in the portal: see ``request_zone``."""
     from .shared_zones import create_subzone
 
-    project, role = get_project(db, user, project_id, manager=True, write=True)
+    if not user.is_admin:
+        raise HTTPException(403, "Only administrators can add a sub-zone directly; order it in the portal")
+    project, role = get_project(db, user, project_id)
     if not project.in_portal:
         raise HTTPException(404, "Project not found")
     zone = create_subzone(db, user, project.id, body)
     db.commit()
     return zone_out(zone, role)
+
+
+@router.post("/projects/{project_id}/zone-requests", response_model=ZoneRequestOut, status_code=201)
+def request_zone(project_id: int, body: ZoneRequestIn, user: CurrentUser, db: DB):
+    """Ask for a zone, to be ordered in the portal: the order wizard calls this first and puts the
+    answer's ``id`` and ``name`` into the order as ``request`` and ``zone``. The zone appears once
+    the order is approved. Until then the name is held for the project and, for a zone of its
+    own, the credentials are kept here encrypted, since an order must not carry them."""
+    from .shared_zones import free_subzone, usable_shared_zone
+
+    project, _ = get_project(db, user, project_id, manager=True, write=True)
+    if not project.in_portal:
+        raise HTTPException(404, "Project not found")
+    drop_expired(db)
+    request = ZoneRequest(
+        id=str(uuid4()), project_id=project.id, requester_sub=user.sub, requester_name=user.name
+    )
+    if body.shared_zone_id is not None:
+        shared = usable_shared_zone(db, user, body.shared_zone_id)
+        label = free_subzone(db, shared, body.name, project.id)
+        request.name, request.shared_zone_id = f"{label}.{shared.name}", shared.id
+        request.backend, request.default_ttl = shared.backend, shared.default_ttl
+    else:
+        name, config, secrets = validated_backend(body.name, body.backend, body.config, body.secrets)
+        check_own_zone(db, name, project.id)
+        try:  # better refused now than after somebody approved the order
+            BACKENDS[body.backend](name, config, secrets).check()
+        except BackendError as e:
+            raise HTTPException(422, f"The name server did not accept the credentials: {e}") from e
+        request.name, request.backend, request.default_ttl = name, body.backend, body.default_ttl
+        request.config, request.secrets_encrypted = config, encrypt_json(secrets)
+    # Asking again replaces the project's earlier request for the same name.
+    earlier = db.scalar(select(ZoneRequest).where(ZoneRequest.name == request.name))
+    if earlier is not None:
+        db.delete(earlier)
+        db.flush()
+    db.add(request)
+    db.commit()
+    return request_out(request)
+
+
+@router.delete("/zone-requests/{request_id}", status_code=204)
+def withdraw_zone_request(request_id: str, user: CurrentUser, db: DB):
+    """Give the name back, e.g. when the order could not be placed. An order already placed for
+    the request then fails when it is approved."""
+    request = db.get(ZoneRequest, request_id)
+    if request is None:
+        raise HTTPException(404, "Request not found")
+    try:
+        get_project(db, user, request.project_id, manager=True)
+    except HTTPException as e:
+        if e.status_code == 404:
+            raise HTTPException(404, "Request not found") from e
+        raise
+    db.delete(request)
+    db.commit()
 
 
 @router.put("/zones/{zone_id}", response_model=ZoneOut)
@@ -187,6 +270,8 @@ def delete_zone(zone_id: int, user: CurrentUser, db: DB, force: bool = False):
     shared zone is released for others, so its records are deleted first; if that fails the
     sub-zone is kept unless ``force`` is set."""
     zone, _ = get_zone(db, user, zone_id, manager=True)
+    if zone.service is not None and not user.is_admin:
+        raise HTTPException(409, "This zone is a service of the portal; terminate it there under My services")
     purged, complete = _release(db, zone, force)
     db.delete(zone)
     db.commit()

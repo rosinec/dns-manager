@@ -42,6 +42,9 @@ class ZoneOut(BaseModel):
     config: dict | None = None
     # Name of the shared zone this is a sub-zone of, if any.
     shared_zone: str | None = None
+    # The portal service instance the zone was ordered as, if any. Such a zone is removed by
+    # terminating the service in the portal, not here.
+    service_instance: int | None = None
 
 
 class SharedZoneIn(BaseModel):
@@ -77,6 +80,32 @@ class SubzoneIn(BaseModel):
     name: str = Field(min_length=1, max_length=63)
 
 
+class ZoneRequestIn(BaseModel):
+    """A zone asked for in the portal's order wizard, before the order is placed."""
+
+    # Set: the sub-zone ``name`` (one label) of that shared zone. Not set: ``name`` is a zone of
+    # the project's own and backend, config and secrets say how to reach its name server.
+    shared_zone_id: int | None = None
+    name: str = Field(min_length=1, max_length=255)
+    backend: str = "nsupdate"
+    default_ttl: int = Field(default=3600, ge=1, le=604800)
+    config: dict = {}
+    # Write-only; kept encrypted until the order is approved, then they become the zone's.
+    secrets: dict = {}
+
+
+class ZoneRequestOut(BaseModel):
+    # Goes into the order as its ``request`` parameter.
+    id: str
+    project_id: int
+    # The whole zone name, the order's ``zone`` parameter.
+    name: str
+    shared_zone: str | None
+    created_at: datetime
+    # Without an approved order by then, the name is free again.
+    expires_at: datetime
+
+
 class Availability(BaseModel):
     available: bool
     fqdn: str = ""
@@ -104,7 +133,12 @@ class ProjectOut(BaseModel):
     expired: bool
     # False when the portal no longer returns the project; only administrators see such projects.
     in_portal: bool
+    # The project's name as a DNS label ("CF Biodata" -> "cf-biodata"): the sub-zone name the
+    # order wizard proposes.
+    slug: str
     zones: list[ZoneOut]
+    # Zones ordered in the portal that wait for the order's approval.
+    zone_requests: list[ZoneRequestOut] = []
     pending_changes: int
 
 

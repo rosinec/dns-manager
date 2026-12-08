@@ -41,6 +41,7 @@ class SharedZone(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
 
     subzones: Mapped[list["Zone"]] = relationship(back_populates="shared_zone")
+    requests: Mapped[list["ZoneRequest"]] = relationship(back_populates="shared_zone", cascade="all, delete-orphan")
 
 
 class Zone(Base):
@@ -66,6 +67,62 @@ class Zone(Base):
     changes: Mapped[list["Change"]] = relationship(back_populates="zone", cascade="all, delete-orphan")
     tracked: Mapped[list["TrackedRecord"]] = relationship(cascade="all, delete-orphan")
     dyndns_tokens: Mapped[list["DynDNSToken"]] = relationship(back_populates="zone", cascade="all, delete-orphan")
+    service: Mapped["ZoneService | None"] = relationship(back_populates="zone", cascade="all, delete-orphan")
+
+
+class ZoneRequest(Base):
+    """A zone a project asked for in the portal's order wizard, waiting for the order's approval.
+
+    It keeps the name from being handed to somebody else meanwhile and holds what the order must
+    not carry: the credentials of a zone of the project's own. The portal's ``provision`` command
+    turns it into a Zone; one that is never provisioned (order rejected or never placed) expires.
+    """
+
+    __tablename__ = "zone_requests"
+
+    # Random; the order carries it as ``request`` so that the command finds this row.
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[int] = mapped_column(index=True)
+    # The whole zone name; one request per name.
+    name: Mapped[str] = mapped_column(String(255), unique=True)
+    # Set for a sub-zone of a shared zone; otherwise backend, config and secrets describe the zone.
+    shared_zone_id: Mapped[int | None] = mapped_column(ForeignKey("shared_zones.id"), default=None)
+    backend: Mapped[str] = mapped_column(String(32), default="nsupdate")
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    secrets_encrypted: Mapped[str] = mapped_column(Text, default="")
+    default_ttl: Mapped[int] = mapped_column(default=3600)
+    requester_sub: Mapped[str] = mapped_column(String(255))
+    requester_name: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+
+    shared_zone: Mapped[SharedZone | None] = relationship(back_populates="requests")
+
+
+class ZoneService(Base):
+    """The portal service instance a zone was provisioned for; terminating it there removes the zone."""
+
+    __tablename__ = "zone_services"
+
+    zone_id: Mapped[int] = mapped_column(ForeignKey("zones.id", ondelete="CASCADE"), primary_key=True)
+    instance_id: Mapped[int] = mapped_column(unique=True)
+
+    zone: Mapped[Zone] = relationship(back_populates="service")
+
+
+class ProvisionerCommand(Base):
+    """A command of the portal and its outcome, so that a repeated delivery is answered, not redone."""
+
+    __tablename__ = "provisioner_commands"
+
+    command_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    instance_id: Mapped[int] = mapped_column(index=True)
+    command: Mapped[str] = mapped_column(String(16))
+    # The driver event reported to the portal; empty until the command has been carried out.
+    event: Mapped[str] = mapped_column(String(32), default="")
+    external_id: Mapped[str] = mapped_column(String(255), default="")
+    reason: Mapped[str] = mapped_column(String(255), default="")
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+    reported_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
 
 
 class Change(Base):

@@ -131,7 +131,7 @@ def get_project(
     ``manager``: only managers may do this. ``write``: this changes something, which an expired
     project (read-only in the portal) does not allow. Administrators are managers everywhere.
     """
-    project = my_projects(user).get(project_id)
+    project = _ask_portal(portal.my_project, user.token, project_id)
     if project is None and user.is_admin:
         project = project_for_admin(db, user, project_id)
     if project is None:

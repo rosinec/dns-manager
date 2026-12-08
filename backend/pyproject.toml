@@ -1,6 +1,6 @@
 [project]
 name = "dns-manager"
-version = "0.2.0"
+version = "0.3.0"
 description = "Project-based DNS record management over RFC 2136 dynamic updates (nsupdate)"
 requires-python = ">=3.12"
 dependencies = [

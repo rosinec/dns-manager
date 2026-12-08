@@ -8,7 +8,11 @@ Administrators also look at projects they are not on the team of: ``GET /project
 the portal answers for tokens carrying its administrator scope.
 """
 
+import hashlib
+import hmac
+import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Literal
 
@@ -72,10 +76,13 @@ def _get(path: str, token: str) -> httpx.Response:
         raise PortalUnavailable(f"The portal is not reachable: {e}") from e
 
 
-def my_projects(token: str) -> list[PortalProject]:
-    """The projects of the user the token belongs to, with their role in each."""
+def my_projects(token: str, fresh: bool = False) -> list[PortalProject]:
+    """The projects of the user the token belongs to, with their role in each.
+
+    ``fresh``: ask the portal even when a recent answer is cached.
+    """
     key = "mine:" + token_hash(token)
-    cached = _cache.get(key)
+    cached = None if fresh else _cache.get(key)
     if cached is not None:
         return cached
 
@@ -105,6 +112,26 @@ def my_projects(token: str) -> list[PortalProject]:
 
     _cache.set(key, projects, get_settings().portal_cache_seconds)
     return projects
+
+
+def my_project(token: str, project_id: int) -> PortalProject | None:
+    """One of the user's projects, or None when it is not theirs.
+
+    A project missing from the cached list may have been created a moment ago (the portal's
+    order wizard sends users here right after creating one), so the portal is asked once more
+    before saying no; that the project is still missing is then remembered like the list is.
+    """
+    for project in my_projects(token):
+        if project.id == project_id:
+            return project
+    missing = f"missing:{token_hash(token)}:{project_id}"
+    if _cache.get(missing):
+        return None
+    for project in my_projects(token, fresh=True):
+        if project.id == project_id:
+            return project
+    _cache.set(missing, True, get_settings().portal_cache_seconds)
+    return None
 
 
 def project_for_admin(token: str, project_id: int) -> PortalProject | None:
@@ -140,3 +167,34 @@ def project_for_admin(token: str, project_id: int) -> PortalProject | None:
             raise PortalUnavailable(f"Unexpected answer from the portal: {e!r}") from e
     _cache.set(key, (project,), get_settings().portal_admin_cache_seconds)
     return project
+
+
+def sign(timestamp: str, body: str, secret: str) -> str:
+    """The portal's signature scheme for provisioners: HMAC-SHA256 (hex) over ``<timestamp>.<body>``."""
+    return hmac.new(secret.encode(), f"{timestamp}.{body}".encode(), hashlib.sha256).hexdigest()
+
+
+def report_driver_event(instance_id: int, event: dict) -> None:
+    """Tell the portal how a command for one of its service instances ended.
+
+    ``POST /service-instances/{id}/driver-events/``, signed like the command was. Raises
+    PortalUnavailable when the portal did not take it; the portal then sends the command again.
+    """
+    s = get_settings()
+    if not s.portal_api_url:
+        raise PortalUnavailable("PORTAL_API_URL is not configured")
+    body = json.dumps(event, separators=(",", ":"), sort_keys=True)
+    timestamp = str(int(time.time()))
+    try:
+        r = http.post(
+            f"{s.portal_api_url.rstrip('/')}/service-instances/{instance_id}/driver-events/",
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Einfra-Signature": f"t={timestamp},v1={sign(timestamp, body, s.provisioner_secret)}",
+            },
+        )
+    except httpx.HTTPError as e:
+        raise PortalUnavailable(f"The portal is not reachable: {e}") from e
+    if r.status_code >= 300:
+        raise PortalUnavailable(f"The portal answered HTTP {r.status_code} to {event.get('event')}")

@@ -11,6 +11,7 @@ from ..dns.records import RecordError, normalize_subzone
 from ..models import SharedZone, Zone
 from ..schemas import Availability, CheckResult, SharedZoneAdminOut, SharedZoneIn, SharedZoneOut, SubzoneIn
 from ..services import ScopedBackend, shared_backend
+from ..zone_requests import held_by_another
 from .projects import require_admin, validated_backend
 
 router = APIRouter(prefix="/api")
@@ -51,8 +52,11 @@ def usable_shared_zone(db: Session, user: User, shared_zone_id: int) -> SharedZo
     return shared
 
 
-def check_subzone(db: Session, shared: SharedZone, name: str) -> tuple[str, str]:
-    """Return (label, problem); problem is empty when the sub-zone can be handed out."""
+def check_subzone(db: Session, shared: SharedZone, name: str, project_id: int | None = None) -> tuple[str, str]:
+    """Return (label, problem); problem is empty when the sub-zone can be handed out.
+
+    ``project_id``: the project asking, whose own pending request for the name is not a problem.
+    """
     try:
         label = normalize_subzone(name)
     except RecordError as e:
@@ -62,13 +66,14 @@ def check_subzone(db: Session, shared: SharedZone, name: str) -> tuple[str, str]
         return label, f"{fqdn} is reserved"
     if db.scalar(select(Zone).where(Zone.name == fqdn)):
         return label, f"{fqdn} is already taken"
+    if held_by_another(db, fqdn, project_id):
+        return label, f"{fqdn} is already requested by another project"
     return label, ""
 
 
-def create_subzone(db: Session, user: User, project_id: int, body: SubzoneIn) -> Zone:
-    """Validate and add (without committing) a sub-zone of a shared zone to the project."""
-    shared = usable_shared_zone(db, user, body.shared_zone_id)
-    label, problem = check_subzone(db, shared, body.name)
+def free_subzone(db: Session, shared: SharedZone, name: str, project_id: int) -> str:
+    """The label, once it is certain the project can have it as a sub-zone; HTTP 409/502 otherwise."""
+    label, problem = check_subzone(db, shared, name, project_id)
     if problem:
         raise HTTPException(409, problem)
     # Do not hand out a name that already carries records somebody else put there.
@@ -79,13 +84,23 @@ def create_subzone(db: Session, user: User, project_id: int, body: SubzoneIn) ->
         pass  # cannot tell without zone transfer
     except BackendError as e:
         raise HTTPException(502, str(e)) from e
-    zone = Zone(
+    return label
+
+
+def new_subzone(shared: SharedZone, label: str, project_id: int) -> Zone:
+    return Zone(
         project_id=project_id,
         shared_zone=shared,
         name=f"{label}.{shared.name}",
         backend=shared.backend,
         default_ttl=shared.default_ttl,
     )
+
+
+def create_subzone(db: Session, user: User, project_id: int, body: SubzoneIn) -> Zone:
+    """Validate and add (without committing) a sub-zone of a shared zone to the project."""
+    shared = usable_shared_zone(db, user, body.shared_zone_id)
+    zone = new_subzone(shared, free_subzone(db, shared, body.name, project_id), project_id)
     db.add(zone)
     return zone
 
@@ -100,9 +115,11 @@ def list_shared_zones(user: CurrentUser, db: DB):
 
 
 @router.get("/shared-zones/{shared_zone_id}/availability", response_model=Availability)
-def subzone_availability(shared_zone_id: int, name: str, user: CurrentUser, db: DB):
+def subzone_availability(shared_zone_id: int, name: str, user: CurrentUser, db: DB, project_id: int | None = None):
+    """Can the name be asked for? With ``project_id``, as seen by that project: a name it has
+    itself requested already is still available to it."""
     shared = usable_shared_zone(db, user, shared_zone_id)
-    label, problem = check_subzone(db, shared, name)
+    label, problem = check_subzone(db, shared, name, project_id)
     return Availability(available=not problem, fqdn=f"{label}.{shared.name}", reason=problem)
 
 

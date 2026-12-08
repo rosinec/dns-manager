@@ -6,8 +6,8 @@ Defaults target CERIT-SC Kubernetes (kuba-cluster): Traefik ingress with an auto
 ## 1. Image
 
 ```sh
-docker --context rosinec build -t cerit.io/<project>/dns-manager:0.2.0 .
-docker --context rosinec push cerit.io/<project>/dns-manager:0.2.0
+docker --context rosinec build -t cerit.io/<project>/dns-manager:0.3.0 .
+docker --context rosinec push cerit.io/<project>/dns-manager:0.3.0
 ```
 
 Set `image.repository` to the same path.
@@ -61,6 +61,18 @@ DNS_API_URL=http://dns-manager.<namespace>.svc.cluster.local
 (another cluster, a policy on the portal's side), publish the API instead with
 `--set 'ingress.paths={/}'` and point `DNS_API_URL` at `https://<ingress.host>`.
 
+## 6. Orders from the portal's catalogue
+
+Users get zones by ordering the portal's *DNS* service; this service is its provisioner.
+
+1. Add `PROVISIONER_SECRET` (any long random string) to the Secret of step 3.
+2. Let the portal backend's pods in: `--set networkPolicy.portalBackend.namespace=<its namespace>`
+   (pod labels default to `app.kubernetes.io/name: my-einfra-backend`).
+3. In the portal's Django admin create a Provisioner with the URL
+   `http://dns-manager.<namespace>.svc.cluster.local/provisioner/commands` and the same secret, and
+   choose it as the provisioner of the *DNS* service type (the type itself comes with
+   `python manage.py load_service_catalog`).
+
 ## Values worth knowing
 
 | Value | Default | |
@@ -78,6 +90,7 @@ DNS_API_URL=http://dns-manager.<namespace>.svc.cluster.local
 | `externalDatabase.existingSecret` | empty | used when `postgres.enabled=false` |
 | `networkPolicy.enabled` | `true` | only the ingress controller and the portal reach the app; keep on while `forwardedAllowIps` is `*` |
 | `networkPolicy.portal.namespace`, `.podLabels` | empty, `app.kubernetes.io/name: my-einfra-cz-ui` | the portal UI's pods, allowed to call the API |
+| `networkPolicy.portalBackend.namespace`, `.podLabels` | empty, `app.kubernetes.io/name: my-einfra-backend` | the portal backend's pods, which send the commands of approved orders |
 
 ## Notes
 

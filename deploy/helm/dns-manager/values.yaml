@@ -41,7 +41,9 @@ admin:
   subs: []           # OIDC subjects
 
 # Name of an existing Secret with the keys ENCRYPTION_KEY, OIDC_CLIENT_ID and
-# OIDC_CLIENT_SECRET. It is created by hand so that no secret lives in values or in git.
+# OIDC_CLIENT_SECRET, and PROVISIONER_SECRET when the portal sells this service through its
+# catalogue (the same value as in the portal's Provisioner entry). It is created by hand so that
+# no secret lives in values or in git.
 existingSecret: dns-manager-secrets
 
 # Addresses whose X-Forwarded-For is trusted (uvicorn FORWARDED_ALLOW_IPS). "*" is safe only
@@ -83,6 +85,13 @@ networkPolicy:
     namespace: ""
     podLabels:
       app.kubernetes.io/name: my-einfra-cz-ui
+  # Pods of the portal backend, whose workers send the commands of approved orders to
+  # http://<release>.<this namespace>.svc.cluster.local/provisioner/commands (signed with
+  # PROVISIONER_SECRET). Empty namespace = not allowed in, so orders cannot be provisioned.
+  portalBackend:
+    namespace: ""
+    podLabels:
+      app.kubernetes.io/name: my-einfra-backend
   # Namespace of the CloudNativePG operator, which must reach the database pods.
   operatorNamespace: cloudnativepg
 

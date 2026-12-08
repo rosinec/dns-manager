@@ -1,6 +1,7 @@
 """Backend-independent validation and text <-> rdata conversion of records."""
 
 import re
+import unicodedata
 
 import dns.exception
 import dns.name
@@ -93,6 +94,12 @@ def from_rdataset(rdataset: dns.rdataset.Rdataset) -> list[str]:
 
 
 _SUBZONE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+
+
+def slugify(text: str) -> str:
+    """A DNS label made of the text ("CF Biodata" -> "cf-biodata"); empty when nothing is left."""
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:63].strip("-")
 
 
 def normalize_subzone(label: str) -> str:
