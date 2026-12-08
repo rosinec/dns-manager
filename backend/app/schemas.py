@@ -10,7 +10,16 @@ class UserOut(BaseModel):
     email: str
     is_admin: bool
     # Administrators, and anyone allowed in at least one shared zone.
-    can_create_projects: bool
+    can_add_subzones: bool
+    # Where devices send DynDNS updates; empty when PUBLIC_URL is not set.
+    dyndns_url: str = ""
+
+
+class CheckResult(BaseModel):
+    """Outcome of trying a zone's credentials against its name server."""
+
+    ok: bool
+    detail: str
 
 
 class ZoneIn(BaseModel):
@@ -81,36 +90,20 @@ class ZoneRemoved(BaseModel):
     purge_complete: bool = True
 
 
-class ProjectIn(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
-    # Derived from the name when omitted.
-    slug: str | None = Field(default=None, pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-    description: str = ""
-    # Start with a sub-zone of a shared zone. Without it the project is created empty for a
-    # custom zone, which only administrators may do.
-    subzone: SubzoneIn | None = None
-    # Administrators only.
-    manager_entitlement: str = Field(default="", max_length=500)
-    member_entitlement: str = Field(default="", max_length=500)
-
-
-class ProjectUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    description: str | None = None
-    manager_entitlement: str | None = Field(default=None, max_length=500)
-    member_entitlement: str | None = Field(default=None, max_length=500)
-
-
 class ProjectOut(BaseModel):
+    """A project of the my.e-infra.cz portal, with the caller's role and its zones here."""
+
+    # The portal's project id.
     id: int
-    slug: str
     name: str
     description: str
     role: Literal["manager", "member"]
-    manager_entitlement: str | None = None
-    member_entitlement: str | None = None
-    # Whether managers may add zones with their own credentials.
-    custom_zones: bool
+    personal: bool
+    team_name: str | None
+    # Expired in the portal: read-only here too (DynDNS tokens keep updating their hosts).
+    expired: bool
+    # False when the portal no longer returns the project; only administrators see such projects.
+    in_portal: bool
     zones: list[ZoneOut]
     pending_changes: int
 

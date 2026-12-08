@@ -1,13 +1,25 @@
-DNS Manager is being deployed to https://{{ .Values.ingress.host }}
+DNS Manager is being deployed.
+
+  API for the portal:  http://{{ include "dns-manager.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local
+                       (set it as DNS_API_URL of the portal UI)
+{{- if .Values.ingress.enabled }}
+  Public:              https://{{ .Values.ingress.host }}{{ join ", " .Values.ingress.paths }}
+{{- end }}
 
 The pod starts once these exist:
-  - Secret "{{ .Values.existingSecret }}" (SECRET_KEY, ENCRYPTION_KEY, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET)
+  - Secret "{{ .Values.existingSecret }}" (ENCRYPTION_KEY, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET)
 {{- if .Values.postgres.enabled }}
   - Secret "{{ include "dns-manager.dbName" . }}-app" (created by CloudNativePG when the database is ready)
 {{- end }}
-{{- if and (not .Values.admin.entitlement) (not .Values.admin.subs) }}
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.portal.namespace) (not (has "/" .Values.ingress.paths)) }}
 
-WARNING: admin.entitlement and admin.subs are both empty; nobody can create projects.
+WARNING: networkPolicy.portal.namespace is empty and the API is not published; the portal cannot reach it.
 {{- end }}
+{{- if not .Values.oidc.allowedClientIds }}
 
-OIDC redirect URI to register: https://{{ .Values.ingress.host }}/auth/callback
+WARNING: oidc.allowedClientIds is empty; access tokens of every client of the provider are accepted.
+{{- end }}
+{{- if and (not .Values.portal.adminScope) (not .Values.admin.entitlement) (not .Values.admin.subs) }}
+
+WARNING: portal.adminScope, admin.entitlement and admin.subs are all empty; nobody can add shared zones.
+{{- end }}

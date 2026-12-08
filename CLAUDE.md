@@ -2,17 +2,18 @@
 
 See README.md for concepts, layout and commands.
 
-- Backend tests: `cd backend && .venv/bin/python -m pytest`. Role and approval rules live in
-  `backend/app/auth.py` and `backend/app/routers/`; every new endpoint needs a role check and a test.
-- Zone secrets (TSIG keys) must never appear in API responses or logs.
-- There is no Node/Bun on the dev Mac: build and typecheck the UI through Docker
-  (`docker compose -f dev/compose.yaml build app`).
-
-## UI
-
-All UI is built from `@e-infra/design-system`. Before writing UI code, read the skill block in
-https://github.com/CERIT-SC/design-system/blob/main/docs/getting-started/AI-agents-manual.mdx
-(component inventory, allowed `variant`/`size` values, tokens, layouts). In short: import only
-components that exist there, use token classes (`bg-surface`, `text-text-muted`, `bg-success-100` …)
-written as literal strings, never raw colours or `dark:` overrides, wrap page bodies in `Content`,
-use `asChild` + router `Link` for internal navigation.
+- This is an API only. Projects, teams and roles live in the my.e-infra.cz portal
+  (`../my-einfra-cz-backend`, `GET /me/projects/`); do not add project or team data here. Callers
+  sign in with a Bearer access token (`backend/app/tokens.py`), roles are asked from the portal
+  (`backend/app/portal.py`, `backend/app/auth.py`).
+- Backend tests: `cd backend && .venv/bin/python -m pytest`. Role rules live in
+  `backend/app/auth.py` (`get_project` / `get_zone`: `manager=` for manager-only, `write=` for
+  anything an expired project must refuse); every new endpoint needs a role check and a test.
+- Zone secrets (TSIG keys) and access tokens must never appear in API responses or logs.
+- `frontend/` is the former standalone UI, kept only as the source for the UI being moved into the
+  portal (`../my-einfra-cz-ui`). It is not built or served and does not match the API any more.
+- The portal generates its client from the OpenAPI schema (`../my-einfra-cz-ui/dns-open-api.json`).
+  Operation ids are the handler names, so name handlers for what they do (`list_shared_zones`,
+  not `list`), keep them unique, give every endpoint a `response_model`, and refresh that file
+  after changing the API.
+- There is no Node/Bun on the dev Mac.

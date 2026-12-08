@@ -22,25 +22,6 @@ class UTCDateTime(TypeDecorator):
         return value
 
 
-class Project(Base):
-    __tablename__ = "projects"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(63), unique=True)
-    name: Mapped[str] = mapped_column(String(200))
-    description: Mapped[str] = mapped_column(Text, default="")
-    # eduPersonEntitlement values that grant the manager / member role in this project.
-    manager_entitlement: Mapped[str] = mapped_column(String(500), default="")
-    member_entitlement: Mapped[str] = mapped_column(String(500), default="")
-    # OIDC subjects that are managers regardless of entitlements (the creator of the project).
-    manager_subs: Mapped[list] = mapped_column(JSON, default=list)
-    # Whether managers may attach zones with their own credentials (projects set up by administrators).
-    custom_zones: Mapped[bool] = mapped_column(default=False)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
-
-    zones: Mapped[list["Zone"]] = relationship(back_populates="project", cascade="all, delete-orphan")
-
-
 class SharedZone(Base):
     """A zone preconfigured by administrators in which projects can get a sub-zone."""
 
@@ -66,7 +47,8 @@ class Zone(Base):
     __tablename__ = "zones"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    # Id of the project in the my.e-infra.cz portal, which owns projects and their teams.
+    project_id: Mapped[int] = mapped_column(index=True)
     # Set for a sub-zone of a shared zone: the name is <label>.<shared zone> and the shared
     # zone's backend and credentials are used; config and secrets below stay empty.
     shared_zone_id: Mapped[int | None] = mapped_column(ForeignKey("shared_zones.id"), default=None)
@@ -80,7 +62,6 @@ class Zone(Base):
     default_ttl: Mapped[int] = mapped_column(default=3600)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
 
-    project: Mapped[Project] = relationship(back_populates="zones")
     shared_zone: Mapped[SharedZone | None] = relationship(back_populates="subzones")
     changes: Mapped[list["Change"]] = relationship(back_populates="zone", cascade="all, delete-orphan")
     tracked: Mapped[list["TrackedRecord"]] = relationship(cascade="all, delete-orphan")
@@ -145,13 +126,3 @@ class DynDNSToken(Base):
     last_ip: Mapped[str] = mapped_column(String(100), default="")
 
     zone: Mapped[Zone] = relationship(back_populates="dyndns_tokens")
-
-
-class UserSession(Base):
-    """Server-side login session; the cookie only carries the id."""
-
-    __tablename__ = "sessions"
-
-    id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    user: Mapped[dict] = mapped_column(JSON)
-    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)

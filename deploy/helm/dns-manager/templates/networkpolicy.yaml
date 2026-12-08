@@ -1,6 +1,6 @@
 {{- if .Values.networkPolicy.enabled }}
-# Ingress only. Egress stays open: the app must reach the managed zones' name servers (TCP 53)
-# and the OIDC provider.
+# Ingress only. Egress stays open: the app must reach the managed zones' name servers (TCP 53),
+# the OIDC provider and the portal's API.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -15,6 +15,16 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}
+        {{- with .Values.networkPolicy.portal }}
+        {{- if .namespace }}
+        # One element: pods with these labels in that namespace, not either of the two.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace }}
+          podSelector:
+            matchLabels: {{- toYaml .podLabels | nindent 14 }}
+        {{- end }}
+        {{- end }}
       ports:
         - protocol: TCP
           port: 8000

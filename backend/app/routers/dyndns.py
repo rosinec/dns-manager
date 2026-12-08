@@ -44,14 +44,14 @@ def _out(t: DynDNSToken, token: str | None = None) -> DynDNSTokenOut:
 
 
 @router.get("/api/zones/{zone_id}/dyndns-tokens", response_model=list[DynDNSTokenOut])
-def list_tokens(zone_id: int, user: CurrentUser, db: DB):
+def list_dyndns_tokens(zone_id: int, user: CurrentUser, db: DB):
     zone, _ = get_zone(db, user, zone_id, manager=True)
     return [_out(t) for t in sorted(zone.dyndns_tokens, key=lambda t: t.name)]
 
 
 @router.post("/api/zones/{zone_id}/dyndns-tokens", response_model=DynDNSTokenOut, status_code=201)
-def create_token(zone_id: int, body: DynDNSTokenIn, user: CurrentUser, db: DB):
-    zone, _ = get_zone(db, user, zone_id, manager=True)
+def create_dyndns_token(zone_id: int, body: DynDNSTokenIn, user: CurrentUser, db: DB):
+    zone, _ = get_zone(db, user, zone_id, manager=True, write=True)
     try:
         name = normalize_name(zone.name, body.name)
     except RecordError as e:
@@ -68,7 +68,7 @@ def create_token(zone_id: int, body: DynDNSTokenIn, user: CurrentUser, db: DB):
 
 
 @router.delete("/api/dyndns-tokens/{token_id}", status_code=204)
-def revoke_token(token_id: int, user: CurrentUser, db: DB):
+def revoke_dyndns_token(token_id: int, user: CurrentUser, db: DB):
     row = db.get(DynDNSToken, token_id)
     if row is None:
         raise HTTPException(404, "Token not found")
@@ -99,7 +99,7 @@ def _text(body: str, status: int = 200) -> PlainTextResponse:
 
 
 @router.get("/nic/update", response_class=PlainTextResponse)
-@router.get("/api/dyndns/update", response_class=PlainTextResponse)
+@router.get("/api/dyndns/update", response_class=PlainTextResponse, include_in_schema=False)
 def dyndns_update(request: Request, db: DB, hostname: str = "", myip: str = ""):
     """dyndns2-compatible update. Authenticate with a DynDNS token as the Basic password or a Bearer token.
 

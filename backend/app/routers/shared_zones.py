@@ -8,8 +8,8 @@ from ..auth import DB, CurrentUser, User
 from ..crypto import decrypt_json, encrypt_json
 from ..dns import BackendError, ListingUnavailable
 from ..dns.records import RecordError, normalize_subzone
-from ..models import Project, SharedZone, Zone
-from ..schemas import Availability, SharedZoneAdminOut, SharedZoneIn, SharedZoneOut, SubzoneIn
+from ..models import SharedZone, Zone
+from ..schemas import Availability, CheckResult, SharedZoneAdminOut, SharedZoneIn, SharedZoneOut, SubzoneIn
 from ..services import ScopedBackend, shared_backend
 from .projects import require_admin, validated_backend
 
@@ -65,7 +65,7 @@ def check_subzone(db: Session, shared: SharedZone, name: str) -> tuple[str, str]
     return label, ""
 
 
-def create_subzone(db: Session, user: User, project: Project, body: SubzoneIn) -> Zone:
+def create_subzone(db: Session, user: User, project_id: int, body: SubzoneIn) -> Zone:
     """Validate and add (without committing) a sub-zone of a shared zone to the project."""
     shared = usable_shared_zone(db, user, body.shared_zone_id)
     label, problem = check_subzone(db, shared, body.name)
@@ -80,7 +80,7 @@ def create_subzone(db: Session, user: User, project: Project, body: SubzoneIn) -
     except BackendError as e:
         raise HTTPException(502, str(e)) from e
     zone = Zone(
-        project=project,
+        project_id=project_id,
         shared_zone=shared,
         name=f"{label}.{shared.name}",
         backend=shared.backend,
@@ -94,13 +94,13 @@ def create_subzone(db: Session, user: User, project: Project, body: SubzoneIn) -
 
 
 @router.get("/shared-zones", response_model=list[SharedZoneOut])
-def list_usable(user: CurrentUser, db: DB):
+def list_shared_zones(user: CurrentUser, db: DB):
     zones = db.scalars(select(SharedZone).order_by(SharedZone.name))
     return [SharedZoneOut(id=z.id, name=z.name, default_ttl=z.default_ttl) for z in zones if user.can_use(z)]
 
 
 @router.get("/shared-zones/{shared_zone_id}/availability", response_model=Availability)
-def availability(shared_zone_id: int, name: str, user: CurrentUser, db: DB):
+def subzone_availability(shared_zone_id: int, name: str, user: CurrentUser, db: DB):
     shared = usable_shared_zone(db, user, shared_zone_id)
     label, problem = check_subzone(db, shared, name)
     return Availability(available=not problem, fqdn=f"{label}.{shared.name}", reason=problem)
@@ -110,20 +110,20 @@ def availability(shared_zone_id: int, name: str, user: CurrentUser, db: DB):
 
 
 @router.get("/admin/shared-zones", response_model=list[SharedZoneAdminOut])
-def list_all(user: CurrentUser, db: DB):
+def list_all_shared_zones(user: CurrentUser, db: DB):
     require_admin(user)
     return [_admin_out(z) for z in db.scalars(select(SharedZone).order_by(SharedZone.name))]
 
 
 @router.post("/admin/shared-zones", response_model=SharedZoneAdminOut, status_code=201)
-def create(body: SharedZoneIn, user: CurrentUser, db: DB):
+def create_shared_zone(body: SharedZoneIn, user: CurrentUser, db: DB):
     require_admin(user)
     name, config, secrets = validated_backend(body.name, body.backend, body.config, body.secrets)
     if db.scalar(select(SharedZone).where(SharedZone.name == name)):
         raise HTTPException(409, f"{name} is already a shared zone")
     clash = db.scalar(select(Zone).where((Zone.name == name) | Zone.name.endswith("." + name)))
     if clash:
-        raise HTTPException(409, f"Zone {clash.name} of project '{clash.project.name}' overlaps with {name}")
+        raise HTTPException(409, f"Zone {clash.name} of project {clash.project_id} overlaps with {name}")
     shared = SharedZone(
         name=name, backend=body.backend, config=config, secrets_encrypted=encrypt_json(secrets), **_clean(body)
     )
@@ -133,7 +133,7 @@ def create(body: SharedZoneIn, user: CurrentUser, db: DB):
 
 
 @router.put("/admin/shared-zones/{shared_zone_id}", response_model=SharedZoneAdminOut)
-def update(shared_zone_id: int, body: SharedZoneIn, user: CurrentUser, db: DB):
+def update_shared_zone(shared_zone_id: int, body: SharedZoneIn, user: CurrentUser, db: DB):
     require_admin(user)
     shared = db.get(SharedZone, shared_zone_id)
     if shared is None:
@@ -150,7 +150,7 @@ def update(shared_zone_id: int, body: SharedZoneIn, user: CurrentUser, db: DB):
 
 
 @router.delete("/admin/shared-zones/{shared_zone_id}", status_code=204)
-def delete(shared_zone_id: int, user: CurrentUser, db: DB):
+def delete_shared_zone(shared_zone_id: int, user: CurrentUser, db: DB):
     require_admin(user)
     shared = db.get(SharedZone, shared_zone_id)
     if shared is None:
@@ -161,8 +161,8 @@ def delete(shared_zone_id: int, user: CurrentUser, db: DB):
     db.commit()
 
 
-@router.post("/admin/shared-zones/{shared_zone_id}/check")
-def check(shared_zone_id: int, user: CurrentUser, db: DB):
+@router.post("/admin/shared-zones/{shared_zone_id}/check", response_model=CheckResult)
+def check_shared_zone(shared_zone_id: int, user: CurrentUser, db: DB):
     require_admin(user)
     shared = db.get(SharedZone, shared_zone_id)
     if shared is None:

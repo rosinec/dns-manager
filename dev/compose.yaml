@@ -1,22 +1,30 @@
-# Local development stack: the app with development sign-in and a throwaway BIND with a test zone.
-# Everything here (keys included) is for development only.
+# Local development stack: the API, a stand-in for the identity provider and the my.e-infra.cz
+# portal, and a throwaway BIND with a test zone. Everything here (keys included) is for
+# development only.
 #
-#   docker compose -f dev/compose.yaml up --build     ->  http://localhost:8080
+#   docker compose -f dev/compose.yaml up --build     ->  http://localhost:8080/docs
 #
-# Zone to add in the UI: dev.test, server "bind", port 53, key "dns-manager-dev",
+# Sign in with the name of a user from dev/portal-stub/app.py as the access token:
+#   curl -H "Authorization: Bearer alice" http://localhost:8080/api/projects
+#
+# Zone to add as "admin": dev.test, server "bind", port 53, key "dns-manager-dev",
 # secret from dev/bind/named.conf. Zone noaxfr.test refuses transfers (partial listing).
 services:
   bind:
     build: ./bind
+  portal:
+    build: ./portal-stub
   app:
     build: ..
     ports:
       - "127.0.0.1:8080:8000"
     environment:
-      SECRET_KEY: dev-only-session-secret
       ENCRYPTION_KEY: 3-JCncB-_ry94S3Spk6bNR2YQd_-a5ddB1A_03bwyzU=
-      BASE_URL: http://localhost:8080
-      COOKIE_SECURE: "false"
-      DEV_AUTH_ENABLED: "true"
-      ADMIN_SUBS: admin
-    depends_on: [bind]
+      OIDC_ISSUER: http://portal:8000/oidc
+      OIDC_CLIENT_ID: dns-manager
+      OIDC_CLIENT_SECRET: dev-only
+      OIDC_ALLOWED_CLIENT_IDS: portal
+      PORTAL_API_URL: http://portal:8000/api
+      PORTAL_ADMIN_SCOPE: portal-admin
+      PUBLIC_URL: http://localhost:8080
+    depends_on: [bind, portal]
